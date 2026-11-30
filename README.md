@@ -1,4 +1,9 @@
-# Benchmark gabungan ASCON-128 vs TinyJAMBU-128 (simulasi Python)
+# Benchmark gabungan ASCON-AEAD128 vs TinyJAMBU-128 (simulasi Python)
+
+> **Data skripsi (BAB II proposal) diambil dengan firmware di [`esp32/`](esp32/README.md)** (ASCON-AEAD128 vs TinyJAMBU-128,
+> 31 percobaan x 1000 operasi) dan dianalisis dengan `python analisis_proposal.py --results <folder>`.
+> Program Python di folder ini adalah simulasi lama di PC dan bukan bagian dari metode proposal.
+
 
 Satu program yang menjalankan **kedua algoritma pada harness yang sama**. Alur kerjanya mengikuti
 dua repo asal (`ascon-tinyjambu_` dan `Tinyjambu`):

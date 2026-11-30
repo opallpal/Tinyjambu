@@ -33,7 +33,7 @@ typedef struct {
 } aead_algo_t;
 
 #ifdef USE_ASCON
-extern const aead_algo_t ASCON128;          /* Ascon-128 v1.2: key 128, nonce 128, tag 128 bit */
+extern const aead_algo_t ASCON_AEAD128;      /* Ascon-AEAD128 (NIST SP 800-232): key 128, nonce 128, tag 128 bit */
 #endif
 #ifdef USE_TINYJAMBU
 extern const aead_algo_t TINYJAMBU128;      /* TinyJAMBU v2:  key 128, nonce 96,  tag 64 bit  */

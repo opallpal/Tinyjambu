@@ -13,6 +13,9 @@ public:
     uint8_t endTransmission(bool = true) { return present(addr_) ? 0 : 2; }
     uint8_t requestFrom(uint8_t a, uint8_t n) { addr_ = a; return (present(a) && n == 1) ? 1 : 0; }
     int read() { return last_reg_ == 0xD0 ? 0x60 : 0; }
+    bool end() { return true; }
+    uint16_t getTimeOut() { return 50; }
+    void setTimeOut(uint16_t) {}
 };
 inline TwoWire Wire;
 #endif

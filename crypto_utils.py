@@ -10,26 +10,12 @@ algoritma mana yang sedang diuji:
 
 Algoritma
 ---------
-1. ASCON-128   : Ascon-128 v1.2 (finalis/pemenang NIST LWC).
-                 key 128 bit, nonce 128 bit, tag 128 bit, rate 64 bit, a=12, b=6.
-                 Kode inti diambil dari repo `ascon-tinyjambu_` milik pengguna
-                 (sudah lolos test vector NIST count=1), dibungkus ke kelas.
-                 CATATAN: ini BUKAN Ascon-AEAD128 dari NIST SP 800-232.
+1. ASCON-AEAD128: NIST SP 800-232 (key 128, nonce 128, tag 128 bit, rate 128 bit, a=12, b=8).
+2. TinyJAMBU-128: TinyJAMBU v2 (key 128, nonce 96, tag 64 bit; P1024/P640).
 
-2. TinyJAMBU-128: TinyJAMBU v2 (finalis NIST LWC).
-                 key 128 bit, nonce 96 bit, tag 64 bit.
-                 Ditulis ulang mengikuti spesifikasi v2 (bukan versi lama di repo
-                 `Tinyjambu`): P1024 untuk key setup, plaintext, dan tag tahap 1;
-                 P640 untuk nonce, associated data, dan tag tahap 2; blok parsial
-                 tanpa padding, panjang byte di-XOR ke s1 setelah data diserap.
-
-STATUS VALIDASI (penting untuk skripsi)
----------------------------------------
-- ASCON-128   : lolos test vector NIST count=1 (built-in). Validasi penuh
-                memakai berkas KAT resmi (lihat kat_check.py).
-- TinyJAMBU-128: TIDAK ADA test vector resmi di dalam kode ini. Kesesuaian
-                bit-exact BELUM terbukti sampai `python kat_check.py` dijalankan
-                dengan berkas KAT resmi dari paket submisi NIST LWC.
+Status validasi: keduanya lolos 1089/1089 vektor KAT (python kat_check.py).
+Firmware ESP32 memakai kode C (ascon-c ref dan tinyjambu128.c), bukan kode Python ini;
+kode Python dipakai di PC untuk mendekripsi ulang paket dan sebagai pembanding.
 
 Implementasi ini murni Python untuk keperluan benchmarking/simulasi. Bukan untuk
 produksi (tidak constant-time pada level operasi, kecuali pembandingan tag).
@@ -85,12 +71,15 @@ class AEADCipher:
 
 
 # ---------------------------------------------------------------------------
-# ASCON-128 (v1.2)
+# ASCON-AEAD128 (NIST SP 800-232)
 # ---------------------------------------------------------------------------
+# Ditulis mengikuti kode referensi ascon-c (crypto_aead/asconaead128/ref):
+# kata 64-bit little-endian, rate 128 bit, pa=12, pb=8, padding 0x01, pemisah domain
+# pada bit tertinggi x4. Dipakai di PC untuk mendekripsi ulang paket dari ESP32.
 
-_A_RATE = 8      # byte (64 bit)
-_A_ROUNDS_A = 12
-_A_ROUNDS_B = 6
+_A_RATE = 16
+_A_PA, _A_PB = 12, 8
+_A_IV = 0x00001000808C0001
 
 
 def _rotr64(x: int, n: int) -> int:
@@ -99,7 +88,7 @@ def _rotr64(x: int, n: int) -> int:
 
 def _ascon_permutation(S, rounds: int):
     for r in range(12 - rounds, 12):
-        S[2] ^= (0xF0 - r * 0x10 + r * 0x01)             # konstanta ronde
+        S[2] ^= ((0xF - r) << 4) | r                      # konstanta ronde
         S[0] ^= S[4]; S[4] ^= S[3]; S[2] ^= S[1]          # lapisan substitusi
         T = [((S[i] ^ MASK64) & S[(i + 1) % 5]) for i in range(5)]
         for i in range(5):
@@ -112,87 +101,88 @@ def _ascon_permutation(S, rounds: int):
         S[4] ^= _rotr64(S[4], 7) ^ _rotr64(S[4], 41)
 
 
-class Ascon128(AEADCipher):
-    name = "ASCON-128"
-    variant = "Ascon-128 v1.2 (rate 64 bit, a=12, b=6) - bukan SP 800-232 Ascon-AEAD128"
+def _le(b: bytes) -> int:
+    return int.from_bytes(b, "little")
+
+
+def _pad_block(b: bytes) -> bytes:
+    """Blok terakhir (0..15 byte) + byte padding 0x01, diisi nol sampai 16 byte."""
+    return b + b"\x01" + bytes(_A_RATE - len(b) - 1)
+
+
+class AsconAEAD128(AEADCipher):
+    name = "ASCON-AEAD128"
+    variant = "Ascon-AEAD128 (NIST SP 800-232; rate 128 bit, a=12, b=8)"
     key_len = 16
     nonce_len = 16
     tag_len = 16
 
     @staticmethod
     def _init(key: bytes, nonce: bytes):
-        iv = bytes([len(key) * 8, _A_RATE * 8, _ASCON_A, _ASCON_B]) + bytes(4)
-        S = [int.from_bytes(iv, "big"),
-             int.from_bytes(key[0:8], "big"), int.from_bytes(key[8:16], "big"),
-             int.from_bytes(nonce[0:8], "big"), int.from_bytes(nonce[8:16], "big")]
-        _ascon_permutation(S, _ASCON_A)
-        S[3] ^= int.from_bytes(key[0:8], "big")
-        S[4] ^= int.from_bytes(key[8:16], "big")
+        K0, K1 = _le(key[:8]), _le(key[8:])
+        S = [_A_IV, K0, K1, _le(nonce[:8]), _le(nonce[8:])]
+        _ascon_permutation(S, _A_PA)
+        S[3] ^= K0; S[4] ^= K1
         return S
 
     @staticmethod
-    def _absorb_ad(S, ad: bytes):
+    def _absorb(S, data: bytes):
+        for i in range(0, len(data), _A_RATE):
+            S[0] ^= _le(data[i:i + 8]); S[1] ^= _le(data[i + 8:i + 16])
+            _ascon_permutation(S, _A_PB)
+
+    def _start(self, key, nonce, ad):
+        S = self._init(key, nonce)
         if ad:
-            padded = ad + b"\x80" + bytes(_A_RATE - (len(ad) % _A_RATE) - 1)
-            for i in range(0, len(padded), _A_RATE):
-                S[0] ^= int.from_bytes(padded[i:i + _A_RATE], "big")
-                _ascon_permutation(S, _ASCON_B)
-        S[4] ^= 1
+            full = len(ad) - len(ad) % _A_RATE
+            self._absorb(S, ad[:full] + _pad_block(ad[full:]))
+        S[4] ^= 1 << 63
+        return S
 
     @staticmethod
     def _finalize(S, key: bytes) -> bytes:
-        S[1] ^= int.from_bytes(key[0:8], "big")
-        S[2] ^= int.from_bytes(key[8:16], "big")
-        _ascon_permutation(S, _ASCON_A)
-        S[3] ^= int.from_bytes(key[0:8], "big")
-        S[4] ^= int.from_bytes(key[8:16], "big")
-        return S[3].to_bytes(8, "big") + S[4].to_bytes(8, "big")
+        K0, K1 = _le(key[:8]), _le(key[8:])
+        S[2] ^= K0; S[3] ^= K1
+        _ascon_permutation(S, _A_PA)
+        S[3] ^= K0; S[4] ^= K1
+        return S[3].to_bytes(8, "little") + S[4].to_bytes(8, "little")
 
     def encrypt(self, key, nonce, plaintext, associated_data=b""):
         self._check(key, nonce)
-        S = self._init(key, nonce)
-        self._absorb_ad(S, associated_data)
-        n = len(plaintext)
-        last_len = n % _A_RATE
-        padded = plaintext + b"\x80" + bytes(_A_RATE - last_len - 1)
-        n_blocks = len(padded) // _A_RATE
+        S = self._start(key, nonce, associated_data)
         ct = bytearray()
-        for i in range(n_blocks - 1):
-            S[0] ^= int.from_bytes(padded[i * _A_RATE:(i + 1) * _A_RATE], "big")
-            ct += S[0].to_bytes(8, "big")
-            _ascon_permutation(S, _ASCON_B)
-        S[0] ^= int.from_bytes(padded[-_A_RATE:], "big")
-        ct += S[0].to_bytes(8, "big")[:last_len]
+        full = len(plaintext) - len(plaintext) % _A_RATE
+        for i in range(0, full, _A_RATE):
+            S[0] ^= _le(plaintext[i:i + 8]); S[1] ^= _le(plaintext[i + 8:i + 16])
+            ct += S[0].to_bytes(8, "little") + S[1].to_bytes(8, "little")
+            _ascon_permutation(S, _A_PB)
+        blk = _pad_block(plaintext[full:])
+        S[0] ^= _le(blk[:8]); S[1] ^= _le(blk[8:])
+        ct += (S[0].to_bytes(8, "little") + S[1].to_bytes(8, "little"))[:len(plaintext) - full]
         return bytes(ct) + self._finalize(S, key)
 
     def decrypt(self, key, nonce, ciphertext_and_tag, associated_data=b""):
         self._check(key, nonce)
         if len(ciphertext_and_tag) < self.tag_len:
             return None
-        ct = ciphertext_and_tag[:-self.tag_len]
-        tag = ciphertext_and_tag[-self.tag_len:]
-        S = self._init(key, nonce)
-        self._absorb_ad(S, associated_data)
+        ct, tag = ciphertext_and_tag[:-self.tag_len], ciphertext_and_tag[-self.tag_len:]
+        S = self._start(key, nonce, associated_data)
         pt = bytearray()
-        n_full = len(ct) // _A_RATE
-        for i in range(n_full):
-            c = int.from_bytes(ct[i * _A_RATE:(i + 1) * _A_RATE], "big")
-            pt += (S[0] ^ c).to_bytes(8, "big")
-            S[0] = c
-            _ascon_permutation(S, _ASCON_B)
-        rem = ct[n_full * _A_RATE:]
-        r = len(rem)
-        ks = S[0].to_bytes(8, "big")[:r]
-        p_part = bytes(a ^ b for a, b in zip(rem, ks))
-        S[0] ^= int.from_bytes(p_part + b"\x80" + bytes(_A_RATE - r - 1), "big")
-        pt += p_part
+        full = len(ct) - len(ct) % _A_RATE
+        for i in range(0, full, _A_RATE):
+            c0, c1 = _le(ct[i:i + 8]), _le(ct[i + 8:i + 16])
+            pt += (S[0] ^ c0).to_bytes(8, "little") + (S[1] ^ c1).to_bytes(8, "little")
+            S[0], S[1] = c0, c1
+            _ascon_permutation(S, _A_PB)
+        r = len(ct) - full
+        ks = S[0].to_bytes(8, "little") + S[1].to_bytes(8, "little")
+        last = bytes(a ^ b for a, b in zip(ct[full:], ks[:r]))
+        blk = _pad_block(last)
+        S[0] ^= _le(blk[:8]); S[1] ^= _le(blk[8:])
+        pt += last
         if hmac.compare_digest(self._finalize(S, key), tag):
             return bytes(pt)
         return None
-
-
-_ASCON_A = _A_ROUNDS_A
-_ASCON_B = _A_ROUNDS_B
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +294,7 @@ class TinyJambu128(AEADCipher):
 # Registry & self-test
 # ---------------------------------------------------------------------------
 
-CIPHERS = {c.name: c for c in (Ascon128(), TinyJambu128())}
+CIPHERS = {c.name: c for c in (AsconAEAD128(), TinyJambu128())}
 ALGORITHMS = list(CIPHERS)
 
 
@@ -315,17 +305,16 @@ def get_cipher(name: str) -> AEADCipher:
         raise ValueError(f"Algoritma tidak dikenal: {name}. Pilihan: {ALGORITHMS}")
 
 
-# Test vector yang SUDAH DIVERIFIKASI (NIST LWC, Ascon-128 v1.2, Count = 1).
+# Vektor count=1 dari berkas KAT resmi ascon-c (crypto_aead/asconaead128/LWC_AEAD_KAT_128_128.txt).
+# Validasi penuh (1089 vektor) memakai kat_check.py.
 BUILTIN_KAT = {
-    "ASCON-128": [{
+    "ASCON-AEAD128": [{
         "key": "000102030405060708090A0B0C0D0E0F",
-        "nonce": "000102030405060708090A0B0C0D0E0F",
+        "nonce": "101112131415161718191A1B1C1D1E1F",
         "pt": "", "ad": "",
-        "ct": "E355159F292911F794CB1432A0103A8A",
+        "ct": "4F9C278211BEC9316BF68F46EE8B2EC6",
     }],
-    # TinyJAMBU-128: sengaja KOSONG. Tidak ada vektor yang boleh ditulis dari ingatan;
-    # gunakan berkas KAT resmi lewat kat_check.py.
-    "TinyJAMBU-128": [],
+    "TinyJAMBU-128": [],   # validasi lewat kat_check.py (berkas di folder kat/)
 }
 
 
@@ -368,7 +357,6 @@ def self_test(verbose: bool = True) -> dict:
 if __name__ == "__main__":
     print("Self-test cipher:")
     r = self_test()
-    print("\nCatatan: TinyJAMBU-128 belum tervalidasi terhadap KAT resmi. "
-          "Jalankan: python kat_check.py")
+    print("\nValidasi penuh (1089 vektor per algoritma): python kat_check.py")
     raise SystemExit(0 if all(v["roundtrip"] and v["tamper"] and v["kat_builtin"] is not False
                               for v in r.values()) else 1)

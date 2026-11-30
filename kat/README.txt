@@ -1,16 +1,20 @@
-Letakkan berkas Known-Answer Test (KAT) RESMI di folder ini, lalu jalankan:
+Berkas Known-Answer Test (KAT) format NIST LWC (Count/Key/Nonce/PT/AD/CT, CT = ciphertext||tag).
 
-    python kat_check.py
+LWC_AEAD_KAT_128_128.txt  -> ASCON-AEAD128 (NIST SP 800-232)
+    Sumber : https://github.com/ascon/ascon-c, crypto_aead/asconaead128/LWC_AEAD_KAT_128_128.txt
+    Commit : 446347f21b209f3921c65ece70027c366cbe1693
+    Status : berkas resmi dari tim perancang ASCON.
 
-Nama berkas standar paket submisi NIST Lightweight Cryptography (format "Count/Key/Nonce/PT/AD/CT"):
+TinyJAMBU-128_v2_rweather-lwc-finalists.txt  -> TinyJAMBU-128 v2
+    Sumber : https://github.com/rweather/lwc-finalists, test/kat/TinyJAMBU-128.txt
+    Commit : 77b23e672543df736bdcc8577590e8957fe0c58c
+    Status : SALINAN PIHAK KETIGA (Rhys Weatherley), bukan berkas yang diunduh langsung dari NIST.
+             Isinya untuk TinyJAMBU v2 (P640 pada nonce/AD/tag-2). Catatan: repo rweather/lightweight-crypto
+             yang lama berisi vektor TinyJAMBU v1 (P384) dan TIDAK cocok dengan v2.
+    Saran  : unduh paket submisi final-round TinyJAMBU dari situs NIST LWC, letakkan
+             LWC_AEAD_KAT_128_96.txt di folder ini (akan dipakai lebih dulu), lalu jalankan ulang
+             kat_check.py dan kat_serial.py. Untuk skripsi, sebutkan berkas mana yang dipakai.
 
-    ASCON-128      ->  LWC_AEAD_KAT_128_128.txt
-    TinyJAMBU-128  ->  LWC_AEAD_KAT_128_96.txt
-
-Ambil dari paket submisi resmi masing-masing algoritma (situs NIST LWC / repositori resmi
-perancangnya). Jangan menulis vektor dari ingatan atau dari sumber yang tidak jelas.
-
-Selama berkas TinyJAMBU di sini belum ada dan lolos, hasil TinyJAMBU TIDAK boleh diklaim
-sebagai implementasi standar di skripsi. Untuk data skripsi, jalankan benchmark dengan:
-
-    python run_benchmark.py --require-kat
+Menjalankan:
+    python kat_check.py                                   # implementasi Python di PC
+    python esp32/pc_tools/kat_serial.py --port COM5       # implementasi C DI ESP32 (yang dipakai benchmark)

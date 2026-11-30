@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <sys/select.h>
 #include <ctype.h>
+#include <math.h>
 
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
@@ -24,6 +25,11 @@ static inline uint64_t stub_now_ns() {
 }
 
 static inline void delay(uint32_t ms) { usleep(ms * 1000u); }
+#define INPUT 0x01
+#define INPUT_PULLDOWN 0x09
+static inline void pinMode(int, int) {}
+static inline int digitalRead(int) { return 0; }
+static inline void neopixelWrite(int, uint8_t, uint8_t, uint8_t) {}
 
 class EspClass {
 public:

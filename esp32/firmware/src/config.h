@@ -1,17 +1,21 @@
 /*
  * config.h - semua pengaturan yang mungkin perlu Anda ubah ada di sini.
+ * Nilai default mengikuti BAB II proposal (Tabel 2.4) dengan 31 percobaan x 1000 operasi.
  */
 #ifndef CONFIG_H
 #define CONFIG_H
 
-#define FW_VERSION "1.1.1"
+#define FW_VERSION "2.0.0"
 
-/* Identitas perangkat; dipakai sebagai Associated Data (AD) dan di payload. */
+/* Associated Data 8 byte tetap = ID perangkat (6 byte ASCII) || versi format payload (uint16 little-endian).
+ * Sama untuk kedua algoritma. */
 #ifndef DEVICE_ID
-#define DEVICE_ID "ESP32S3-01"
+#define DEVICE_ID "S3-N01"          /* tepat 6 karakter */
 #endif
+#define PAYLOAD_FORMAT_VERSION 1u
+#define AD_LEN 8
 
-/* Kunci DEMO untuk benchmark. Sama dengan KAT NIST (000102...0F).
+/* Kunci DEMO untuk benchmark (000102...0F, sama dengan kunci di berkas KAT).
  * JANGAN dipakai untuk sistem nyata: kunci ada di kode sumber dan di repo. */
 #define DEMO_KEY_HEX "000102030405060708090A0B0C0D0E0F"
 
@@ -39,18 +43,25 @@
 #define LED_LEVEL 24               /* kecerahan 1-255; kecil = tidak menyilaukan */
 #endif
 
-/* Benchmark kripto murni (perintah BENCH) */
-#define BENCH_SEED 2026u
-#define BENCH_WARMUP 20            /* enkripsi+dekripsi pemanasan per algoritma per ukuran */
-#define BENCH_DEFAULT_ITERS 500
-#define BENCH_MAX_ITERS 1000       /* batas buffer hasil di RAM (2 algoritma x 2 x 4 B x iters) */
-#define BENCH_SIZES { 64, 256, 1024 }
-#define BENCH_NSIZES 3
-#define MAX_PAYLOAD 1024
+/* ---- Benchmark kripto murni (perintah BENCH) - Tabel 2.4 ----
+ * Payload: sintetis 16/64/256 B, byte ke-i = (7i + 13) mod 256, dan BME280 16 B
+ * (100 hasil baca direkam dulu, lalu dipakai bergiliran dengan urutan yang sama untuk kedua algoritma). */
+#define BENCH_TRIALS 31            /* jumlah percobaan (putaran) */
+#define BENCH_OPS 1000             /* operasi enkripsi+dekripsi per percobaan per kombinasi */
+#define BENCH_WARMUP 100           /* operasi pemanasan per kombinasi, tidak dicatat */
+#define BENCH_SYN_SIZES { 16, 64, 256 }
+#define BENCH_N_SYN 3
+#define BME_PAYLOAD_LEN 16
+#define BME_RECORDS 100
+#define C0_SAMPLES 10000           /* pengukuran kosong untuk overhead pengukuran C0 (median) */
+#define MAX_PAYLOAD 256
 
 /* Pipeline sensor -> payload -> enkripsi -> transmisi (perintah PIPE) */
 #define PIPE_DEFAULT_N 20
 #define PIPE_DEFAULT_INTERVAL_MS 1000
+
+/* Pengukuran stack per algoritma (perintah MEM): task terpisah dengan stack sebesar ini. */
+#define STACK_PROBE_BYTES 8192
 
 #define LINE_BUF 1400              /* panjang maksimum satu baris perintah */
 

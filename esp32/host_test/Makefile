@@ -11,13 +11,16 @@ CXXFLAGS= -std=gnu++17 $(OPT) -Wall -Wextra -DHOST_TEST $(DEFS) -Istubs -I$(FW) 
 
 all: fw_host xcheck
 
-fw_host: host_main.cpp $(FW)/main.cpp $(FW)/ascon128.c $(FW)/tinyjambu128.c $(wildcard stubs/*.h) $(FW)/aead.h $(FW)/config.h
-	$(CC) $(CFLAGS) -c $(FW)/ascon128.c -o ascon128.o
-	$(CC) $(CFLAGS) -c $(FW)/tinyjambu128.c -o tinyjambu128.o
-	$(CXX) $(CXXFLAGS) host_main.cpp $(FW)/main.cpp ascon128.o tinyjambu128.o -o $@
+ASCON_SRC = $(FW)/ascon_aead128_wrap.c $(FW)/ascon_aead128/aead.c
 
-xcheck: xcheck.c $(FW)/ascon128.c $(FW)/tinyjambu128.c $(FW)/aead.h
-	$(CC) $(CFLAGS) xcheck.c $(FW)/ascon128.c $(FW)/tinyjambu128.c -o $@
+fw_host: host_main.cpp $(FW)/main.cpp $(ASCON_SRC) $(FW)/tinyjambu128.c $(wildcard stubs/*.h) $(FW)/aead.h $(FW)/config.h
+	$(CC) $(CFLAGS) -c $(FW)/ascon_aead128_wrap.c -o ascon_wrap.o
+	$(CC) $(CFLAGS) -c $(FW)/ascon_aead128/aead.c -o ascon_aead.o
+	$(CC) $(CFLAGS) -c $(FW)/tinyjambu128.c -o tinyjambu128.o
+	$(CXX) $(CXXFLAGS) host_main.cpp $(FW)/main.cpp ascon_wrap.o ascon_aead.o tinyjambu128.o -o $@
+
+xcheck: xcheck.c $(ASCON_SRC) $(FW)/tinyjambu128.c $(FW)/aead.h
+	$(CC) $(CFLAGS) xcheck.c $(ASCON_SRC) $(FW)/tinyjambu128.c -o $@
 
 test: all
 	python3 crossmatch.py ./xcheck

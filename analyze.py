@@ -15,7 +15,7 @@ Fase 5 - Analisis. Membaca CSV mentah di results/ lalu menulis:
 Rumus
 -----
 mean = sum(x)/n ; SD = sqrt(sum((x-mean)^2)/(n-1)) ; CI95 = mean +/- t(0.975, n-1) * SD/sqrt(n)
-selisih % (B vs A) = (mean_B - mean_A) / mean_A * 100        A = ASCON-128 (acuan), B = TinyJAMBU-128
+selisih % (B vs A) = (mean_B - mean_A) / mean_A * 100        A = ASCON-AEAD128 (acuan), B = TinyJAMBU-128
 rasio B/A          = mean_B / mean_A      (>1: B lebih lama / lebih besar dari A)
 Uji Mann-Whitney U (dua sisi) dipakai karena waktu eksekusi biasanya miring (non-normal).
 Interval Wilson 95% untuk proporsi k/n: pusat=(p+z^2/2n)/(1+z^2/n), setengah lebar = z*sqrt(p(1-p)/n+z^2/4n^2)/(1+z^2/n)
@@ -38,7 +38,7 @@ import pandas as pd
 from scipy import stats
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-REF, ALT = "ASCON-128", "TinyJAMBU-128"       # acuan dan pembanding
+REF, ALT = "ASCON-AEAD128", "TinyJAMBU-128"       # acuan dan pembanding
 
 # Warna kategorikal (slot 1 & 2 palet referensi, lolos validasi CVD/kontras)
 COLORS = {REF: "#2a78d6", ALT: "#eb6834"}
@@ -484,15 +484,15 @@ SHOW_COLS = {
 }
 TITLES = {
     "crypto_only": "S0 - Waktu kripto murni (µs per operasi)",
-    "comparison_crypto": "S0 - Perbandingan ASCON-128 (A) vs TinyJAMBU-128 (B)",
+    "comparison_crypto": "S0 - Perbandingan ASCON-AEAD128 (A) vs TinyJAMBU-128 (B)",
     "baseline": "S1 - Baseline (payload 256 B, 1 perangkat)",
     "by_payload": "S2 - Variasi ukuran payload",
     "by_concurrency": "S3 - Variasi konkurensi",
-    "comparison_performance": "S1-S3 - Perbandingan antar-algoritma (A=ASCON-128, B=TinyJAMBU-128)",
+    "comparison_performance": "S1-S3 - Perbandingan antar-algoritma (A=ASCON-AEAD128, B=TinyJAMBU-128)",
     "resources": "CPU dan RAM per blok",
     "security": "S4 - Deteksi manipulasi (detection rate) dan false rejection rate",
     "pipeline": "Pipeline sensor -> payload -> enkripsi -> transmisi (µs per tahap)",
-    "comparison_pipeline": "Pipeline - ASCON-128 (A) vs TinyJAMBU-128 (B), uji Mann-Whitney TIDAK berpasangan",
+    "comparison_pipeline": "Pipeline - ASCON-AEAD128 (A) vs TinyJAMBU-128 (B), uji Mann-Whitney TIDAK berpasangan",
 }
 
 
@@ -515,8 +515,8 @@ def build_report(T, figs, meta, out_path):
     for b in meta.get("batasan", []):
         warns.append(html.escape(b))
     parts = [f"<!doctype html><html lang='id'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-             f"<title>Laporan Benchmark ASCON-128 vs TinyJAMBU-128</title><style>{CSS}</style><main>",
-             "<h1>Benchmark ASCON-128 vs TinyJAMBU-128</h1>",
+             f"<title>Laporan Benchmark ASCON-AEAD128 vs TinyJAMBU-128</title><style>{CSS}</style><main>",
+             "<h1>Benchmark ASCON-AEAD128 vs TinyJAMBU-128</h1>",
              f"<p class='sub'>{html.escape(sub_label)} · dihasilkan {html.escape(str(meta.get('waktu_mulai', '-')))} · "
              f"seed {meta.get('argumen', {}).get('seed', '-')}</p>",
              "<div class='warn'><b>Baca sebelum memakai angka di skripsi</b><ul>" +
@@ -543,7 +543,7 @@ def build_report(T, figs, meta, out_path):
             cols = [c for c in (SHOW_COLS.get(key) or []) if c in T[key].columns]
             parts.append(f"<h2>{TITLES[key]}</h2><div class='tw'>{df_html(T[key][cols] if cols else T[key])}</div>")
     parts.append("<h2>Cara membaca</h2><ul>"
-                 "<li>selisih % (B vs A) = (rata-rata B − rata-rata A) / rata-rata A × 100; A = ASCON-128, B = TinyJAMBU-128.</li>"
+                 "<li>selisih % (B vs A) = (rata-rata B − rata-rata A) / rata-rata A × 100; A = ASCON-AEAD128, B = TinyJAMBU-128.</li>"
                  "<li>p_mwu = p-value uji Mann-Whitney U dua sisi; p &lt; 0,05 berarti distribusi berbeda secara statistik, bukan berarti selisihnya penting secara praktis.</li>"
                  "<li>Kecepatan dan keamanan adalah dua dimensi terpisah: algoritma yang lebih cepat di Python PC tidak otomatis lebih aman, dan tidak otomatis lebih cepat di ESP32.</li>"
                  "</ul></main></html>")

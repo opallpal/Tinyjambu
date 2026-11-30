@@ -1,27 +1,28 @@
 /*
- * main.cpp - firmware benchmark ASCON-128 vs TinyJAMBU-128 pada ESP32-S3 + BME280.
+ * main.cpp - firmware benchmark ASCON-AEAD128 vs TinyJAMBU-128 pada ESP32-S3 + BME280 (sesuai BAB II proposal).
  *
  * Kendali lewat Serial (UART, 115200 8N1), satu perintah per baris:
- *   HELP | INFO | I2C | SELFTEST | MEM
- *   BENCH [iters]            kripto murni: 64/256/1024 B, enc+dec, urutan algoritma berselang-seling
- *   PIPE [n] [interval_ms]   sensor -> payload -> enkripsi -> transmisi, waktu tiap tahap dipisah
+ *   HELP | INFO | I2C | LED TEST | SELFTEST | MEM
+ *   BENCH [trials] [ops]     kripto murni, default 31 percobaan x 1000 operasi x 4 payload x 2 algoritma
+ *   PIPE [n] [interval_ms]   sensor -> payload 16 B -> enkripsi -> transmisi, waktu tiap tahap dipisah
  *   KAT  <ALG> <key> <nonce> <ad|-> <pt|->     enkripsi satu vektor (hex), balasan "K,ENC,<ct||tag>"
  *   KATD <ALG> <key> <nonce> <ad|-> <ct|->     dekripsi satu vektor (hex), balasan "K,DEC,OK,<pt>" / "K,DEC,FAIL"
  *
  * Kelas baris keluaran (agar mudah diparse PC):
- *   #...   informasi/metadata (komentar)       R,... rekaman benchmark (CSV)
- *   P,...  paket terenkripsi (hasil PIPE)      K,... balasan KAT
- *   !...   galat
+ *   #...   informasi/metadata          B,...  awal satu blok BENCH      R,...  satu operasi BENCH / satu baris PIPE
+ *   P,...  paket terenkripsi (PIPE)    K,...  balasan KAT                !...   galat
  *
  * Pengukuran waktu kripto: ESP.getCycleCount() (cycle counter CPU) di dalam critical section
- * (interupsi inti ini dimatikan sebentar). Overhead pembacaan timer dikalibrasi dan dilaporkan.
- * Tidak ada alokasi dinamis; semua buffer statis.
+ * (interupsi inti ini dimatikan selama SATU operasi). Nilai yang dicetak = siklus MENTAH;
+ * overhead pengukuran C0 (median 10.000 pengukuran kosong) dicetak terpisah dan dikurangkan di PC.
+ * Tidak ada alokasi dinamis; semua buffer statis di SRAM internal.
  */
 #include <Arduino.h>
 #include <Wire.h>
 #include <Adafruit_BME280.h>
 #include <esp_timer.h>
 #include <esp_system.h>
+#include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <ctype.h>
@@ -38,20 +39,29 @@
 static const aead_algo_t *g_algs[2];
 static int g_nalgs = 0;
 
+static_assert(sizeof(DEVICE_ID) - 1 == 6, "DEVICE_ID harus tepat 6 karakter (AD = 6 B ID + 2 B versi format)");
+
 static uint8_t g_key[16];
 static uint8_t g_pt[MAX_PAYLOAD];
 static uint8_t g_ct[MAX_PAYLOAD + 16];
 static uint8_t g_dec[MAX_PAYLOAD + 16];
-static uint8_t g_ad[sizeof(DEVICE_ID) - 1];
-static const size_t g_adlen = sizeof(DEVICE_ID) - 1;
+static uint8_t g_ad[AD_LEN];
+static const size_t g_adlen = AD_LEN;
 
-static uint32_t g_enc_cyc[2][BENCH_MAX_ITERS];
-static uint32_t g_dec_cyc[2][BENCH_MAX_ITERS];
-static uint8_t g_dec_ok[2][BENCH_MAX_ITERS];
+/* hasil satu blok BENCH (satu algoritma x satu payload x satu percobaan); dicetak setelah blok selesai */
+static uint32_t g_enc_cyc[BENCH_OPS];
+static uint32_t g_dec_cyc[BENCH_OPS];
+static uint8_t g_dec_ok[BENCH_OPS];
+static uint8_t g_bme_rec[BME_RECORDS][BME_PAYLOAD_LEN];   /* 100 hasil baca BME280 yang direkam sebelum BENCH */
+
+/* nonce = penghitung pesan 64 bit (little-endian di 8 byte pertama), sisanya nol; satu penghitung per algoritma.
+ * Naik setiap pesan sehingga tidak berulang selama satu sesi (kunci sama). Dibuat DI LUAR jendela waktu. */
+static uint64_t g_nonce_ctr[2] = {0, 0};
 
 static volatile uint8_t g_sink;          /* mencegah kompiler membuang hasil */
 static portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
-static uint32_t g_timer_overhead = 0;    /* siklus, minimum dari dua pembacaan berurutan */
+static uint32_t g_c0_median = 0;         /* overhead pengukuran C0: median siklus pengukuran kosong */
+static uint32_t g_c0_min = 0, g_c0_max = 0;
 static float g_mhz_measured = 240.0f;
 
 static Adafruit_BME280 g_bme;
@@ -126,27 +136,34 @@ static void bytes2hex(const uint8_t *in, size_t n, char *out) {
     out[2 * n] = 0;
 }
 
+static int alg_index(const aead_algo_t *a) {
+    for (int i = 0; i < g_nalgs; i++)
+        if (g_algs[i] == a) return i;
+    return 0;
+}
+
 static const aead_algo_t *find_alg(const char *name) {
     for (int i = 0; i < g_nalgs; i++)
         if (!strcasecmp(name, g_algs[i]->name)) return g_algs[i];
     return NULL;
 }
 
-/* payload sintetis deterministik: identik untuk kedua algoritma pada (seed, size, iter) yang sama */
-static void fill_payload(uint8_t *buf, size_t n, uint32_t seed, uint32_t size, uint32_t iter) {
-    uint32_t x = seed ^ (size * 2654435761u) ^ (iter * 40503u + 0x9E3779B9u);
-    if (!x) x = 1;
-    for (size_t i = 0; i < n; i++) {
-        x ^= x << 13; x ^= x >> 17; x ^= x << 5;      /* xorshift32 */
-        buf[i] = (uint8_t)(x >> 8);
-    }
+/* payload sintetis (proposal, Bahan Penelitian a): byte ke-i = (7i + 13) mod 256, sama untuk kedua algoritma */
+static void fill_synth(uint8_t *buf, size_t n) {
+    for (size_t i = 0; i < n; i++) buf[i] = (uint8_t)((7u * i + 13u) & 0xFFu);
 }
 
-static void fill_random(uint8_t *buf, size_t n) {
-    for (size_t i = 0; i < n; i += 4) {
-        uint32_t r = esp_random();
-        for (size_t j = 0; j < 4 && i + j < n; j++) buf[i + j] = (uint8_t)(r >> (8 * j));
-    }
+static int alg_index(const aead_algo_t *a);
+
+static void make_nonce(const aead_algo_t *a, uint8_t *nonce) {
+    const int k = alg_index(a);
+    const uint64_t c = ++g_nonce_ctr[k];
+    memset(nonce, 0, a->nonce_len);
+    for (int i = 0; i < 8; i++) nonce[i] = (uint8_t)(c >> (8 * i));
+}
+
+static void put32le(uint8_t *p, uint32_t x) {
+    p[0] = (uint8_t)x; p[1] = (uint8_t)(x >> 8); p[2] = (uint8_t)(x >> 16); p[3] = (uint8_t)(x >> 24);
 }
 
 /* ------------------------------------------------------------------ sensor */
@@ -208,6 +225,15 @@ static Reading read_sensor(uint32_t seq) {
     return r;
 }
 
+/* payload sensor 16 B (proposal, Bahan Penelitian b): 4 bidang x 4 byte little-endian =
+ * nomor urut, suhu (0,01 degC, int32), kelembapan (0,01 %RH), tekanan (Pa) */
+static void pack_bme(uint8_t *buf, uint32_t seq, const Reading &r) {
+    put32le(buf + 0, seq);
+    put32le(buf + 4, (uint32_t)(int32_t)lroundf(r.t * 100.0f));
+    put32le(buf + 8, (uint32_t)lroundf(r.h * 100.0f));
+    put32le(buf + 12, (uint32_t)lroundf(r.p * 100.0f));   /* r.p dalam hPa -> Pa */
+}
+
 /* ------------------------------------------------------------------ perintah */
 static void cmd_info() {
     ensure_sensor();
@@ -232,11 +258,16 @@ static void cmd_info() {
 #else
     Serial.printf("#INFO optimize=none(-O0)\n");
 #endif
-    Serial.printf("#INFO timer=ESP.getCycleCount in critical section\n");
-    Serial.printf("#INFO timer_overhead_cycles=%lu\n", (unsigned long)g_timer_overhead);
-    Serial.printf("#INFO ad=%s\n", DEVICE_ID);
+    Serial.printf("#INFO timer=ESP.getCycleCount in critical section (per operasi)\n");
+    Serial.printf("#INFO c0_median_cycles=%lu\n", (unsigned long)g_c0_median);
+    Serial.printf("#INFO c0_min_cycles=%lu c0_max_cycles=%lu c0_samples=%d\n", (unsigned long)g_c0_min,
+                  (unsigned long)g_c0_max, C0_SAMPLES);
+    Serial.printf("#INFO core=%d\n", (int)xPortGetCoreID());
+    bytes2hex(g_ad, g_adlen, g_out);
+    Serial.printf("#INFO ad_hex=%s\n", g_out);
     Serial.printf("#INFO key_demo=%s\n", DEMO_KEY_HEX);
-    Serial.printf("#INFO bench_seed=%u warmup=%d\n", (unsigned)BENCH_SEED, BENCH_WARMUP);
+    Serial.printf("#INFO nonce=counter64_le\n");
+    Serial.printf("#INFO bench_trials=%d bench_ops=%d bench_warmup=%d\n", BENCH_TRIALS, BENCH_OPS, BENCH_WARMUP);
     Serial.printf("#INFO uart_baud=%d\n", SERIAL_BAUD);
     Serial.printf("#INFO i2c_sda=%d i2c_scl=%d i2c_hz=%u\n", PIN_I2C_SDA, PIN_I2C_SCL, (unsigned)I2C_FREQ_HZ);
     Serial.printf("#INFO status_led=%d pin=%d level=%d\n", (int)STATUS_LED, PIN_RGB_LED, LED_LEVEL);
@@ -385,6 +416,22 @@ static void cmd_i2c(int argc, char **argv) {
     Serial.printf("#I2C END\n");
 }
 
+/* Stack per algoritma: operasi dijalankan di task terpisah (stack STACK_PROBE_BYTES), high-water mark dibaca
+ * sebelum dan sesudah; selisihnya = stack yang dipakai operasi itu. Heap internal dibaca sebelum/sesudah. */
+struct StackProbe { const aead_algo_t *a; size_t n; unsigned hwm_before, hwm_after; int ok; volatile bool done; };
+
+static void stack_probe_task(void *arg) {
+    StackProbe *sp = (StackProbe *)arg;
+    sp->hwm_before = (unsigned)uxTaskGetStackHighWaterMark(NULL);
+    uint8_t nonce[16];
+    make_nonce(sp->a, nonce);
+    sp->a->encrypt(g_key, nonce, g_ad, g_adlen, g_pt, sp->n, g_ct);
+    sp->ok = sp->a->decrypt(g_key, nonce, g_ad, g_adlen, g_ct, sp->n + sp->a->tag_len, g_dec) == 0;
+    sp->hwm_after = (unsigned)uxTaskGetStackHighWaterMark(NULL);
+    sp->done = true;
+    vTaskDelete(NULL);
+}
+
 static void cmd_mem() {
     Serial.printf("#MEM heap_total=%u heap_free=%u heap_min_free=%u heap_largest_block=%u\n",
                   (unsigned)ESP.getHeapSize(), (unsigned)ESP.getFreeHeap(),
@@ -392,31 +439,57 @@ static void cmd_mem() {
     Serial.printf("#MEM loop_stack_free_min_bytes=%u\n", (unsigned)uxTaskGetStackHighWaterMark(NULL));
     Serial.printf("#MEM sketch_size=%u sketch_free=%u flash_size=%u\n", (unsigned)ESP.getSketchSize(),
                   (unsigned)ESP.getFreeSketchSpace(), (unsigned)ESP.getFlashChipSize());
+    Serial.printf("#MEM_COLUMNS M,algorithm,payload_B,stack_used_B,heap_internal_before_B,heap_internal_after_B,heap_internal_min_B,ok\n");
+    const int sizes[BENCH_N_SYN] = BENCH_SYN_SIZES;
+    for (int i = 0; i < g_nalgs; i++) {
+        for (int si = 0; si < BENCH_N_SYN; si++) {
+            static StackProbe sp;
+            sp = StackProbe{g_algs[i], (size_t)sizes[si], 0, 0, 0, false};
+            fill_synth(g_pt, sp.n);
+            const unsigned heap_before = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+            TaskHandle_t h = NULL;
+            if (xTaskCreatePinnedToCore(stack_probe_task, "stackprobe", STACK_PROBE_BYTES, &sp,
+                                        uxTaskPriorityGet(NULL) + 1, &h, xPortGetCoreID()) != pdPASS) {
+                Serial.printf("!ERR task stack probe gagal dibuat\n");
+                continue;
+            }
+            for (int w = 0; w < 1000 && !sp.done; w++) delay(1);
+            delay(5);                                   /* beri IDLE kesempatan membebaskan stack task */
+            const unsigned heap_after = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+            Serial.printf("M,%s,%u,%u,%u,%u,%u,%d\n", g_algs[i]->name, (unsigned)sp.n,
+                          sp.done ? sp.hwm_before - sp.hwm_after : 0u, heap_before, heap_after,
+                          (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), sp.done && sp.ok);
+        }
+    }
     Serial.printf("#MEM END\n");
 }
 
 struct Vec { const char *alg, *label, *key, *nonce, *ad, *pt, *ct; };
 static const char KEY16[] = "000102030405060708090A0B0C0D0E0F";
-static const char NON16[] = "000102030405060708090A0B0C0D0E0F";
+static const char NON16[] = "101112131415161718191A1B1C1D1E1F";
 static const char NON12[] = "000102030405060708090A0B";
 static const Vec VECS[] = {
-    /* Resmi: vektor NIST LWC Count=1 untuk Ascon-128 (PT dan AD kosong). */
-    {"ASCON-128", "NIST_KAT_count1", KEY16, NON16, "-", "-", "E355159F292911F794CB1432A0103A8A"},
-    /* Regresi: dibuat oleh crypto_utils.py (Python). BUKAN vektor resmi. Hanya membuktikan build
-       di perangkat sama dengan build di PC (endianness, optimasi kompiler), bukan kesesuaian standar. */
-    {"ASCON-128", "REGRESI_PY_ad11_pt21", KEY16, NON16, "000102030405060708090A",
-     "101112131415161718191A1B1C1D1E1F2021222324",
-     "66906B7458997CF5C2B2ACA2D39E6703169A72ADDCE44B10D59FDCE4E1E947DD52BCFDC42A"},
-    {"TinyJAMBU-128", "REGRESI_PY_ad0_pt0", KEY16, NON12, "-", "-", "ED7B37CC6E9BDC7B"},
-    {"TinyJAMBU-128", "REGRESI_PY_ad7_pt13", KEY16, NON12, "00010203040506", "101112131415161718191A1B1C",
-     "21EE9281FE5BAFFA26C92E870B7C760F4AB8107188"},
-    {"TinyJAMBU-128", "REGRESI_PY_ad8_pt16", KEY16, NON12, "0001020304050607", "101112131415161718191A1B1C1D1E1F",
-     "B0FF4BA583E5596A45368981328D3307C3AD0D6B469762D7"},
+    /* ASCON-AEAD128: dari LWC_AEAD_KAT_128_128.txt ascon-c (crypto_aead/asconaead128). */
+    {"ASCON-AEAD128", "KAT_count1", KEY16, NON16, "-", "-", "4F9C278211BEC9316BF68F46EE8B2EC6"},
+    {"ASCON-AEAD128", "KAT_count530", KEY16, NON16, "30", "202122232425262728292A2B2C2D2E2F",
+     "96107D8A29A7529A7941BDC7DF1FE3C6B48691673A22DA04BCC261FEE0FD6A4D"},
+    {"ASCON-AEAD128", "KAT_count1089", KEY16, NON16,
+     "303132333435363738393A3B3C3D3E3F404142434445464748494A4B4C4D4E4F",
+     "202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F",
+     "CB34D04660A66DBFBE9C856601F5B8AA51A499B55AC8F7FBEFBC331A613EE9CDFD191750A47F211C0A15ED28173D7CAA"},
+    /* TinyJAMBU-128 v2: dari berkas KAT di kat/ (sumber dicatat di kat/README.txt). */
+    {"TinyJAMBU-128", "KAT_count1", KEY16, NON12, "-", "-", "ED7B37CC6E9BDC7B"},
+    {"TinyJAMBU-128", "KAT_count530", KEY16, NON12, "00", "000102030405060708090A0B0C0D0E0F",
+     "A133304B3BBE0790C0842E6079C348492A34619CBF137BFF"},
+    {"TinyJAMBU-128", "KAT_count1089", KEY16, NON12,
+     "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+     "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+     "BB28A2FF7EAE50BB6388C5F5A82276E093BCCD71ADD0F302B5597B9CEF223D06B8498BA24F4F03CB"},
 };
 
 static void cmd_selftest() {
     int fails = 0, ran = 0;
-    static uint8_t key[16], nonce[16], ad[32], pt[64], ct[96], exp[96], out[96], back[96];
+    static uint8_t key[16], nonce[16], ad[32], pt[64], ct[96], exp[96], out[96], back[96];   /* cukup untuk vektor di atas */
     for (size_t v = 0; v < sizeof(VECS) / sizeof(VECS[0]); v++) {
         const Vec &x = VECS[v];
         const aead_algo_t *a = find_alg(x.alg);
@@ -436,8 +509,7 @@ static void cmd_selftest() {
         }
         ran++;
         if (!ok) fails++;
-        Serial.printf("#SELFTEST %s %s %s%s\n", x.alg, x.label, ok ? "PASS" : "FAIL",
-                      strncmp(x.label, "NIST", 4) == 0 ? " (vektor resmi)" : " (regresi Python, BUKAN resmi)");
+        Serial.printf("#SELFTEST %s %s %s\n", x.alg, x.label, ok ? "PASS" : "FAIL");
     }
     Serial.printf("#SELFTEST_RESULT %s ran=%d fail=%d\n", (fails == 0 && ran > 0) ? "PASS" : "FAIL", ran, fails);
     g_selftest_fail = !(fails == 0 && ran > 0);
@@ -464,58 +536,90 @@ static void cmd_kat(bool decrypt, char **argv, int argc) {
     }
 }
 
-static void cmd_bench(int iters) {
-    if (!g_nalgs) { Serial.printf("!ERR build ini tidak memuat algoritma (env baseline)\n"); return; }
-    if (iters < 1) iters = BENCH_DEFAULT_ITERS;
-    if (iters > BENCH_MAX_ITERS) iters = BENCH_MAX_ITERS;
-    const int sizes[BENCH_NSIZES] = BENCH_SIZES;
-    led(LED_BLUE);
-    Serial.printf("#BENCH_BEGIN iters=%d warmup=%d seed=%u ad_len=%u algorithms=%d\n", iters, BENCH_WARMUP,
-                  (unsigned)BENCH_SEED, (unsigned)g_adlen, g_nalgs);
-    Serial.printf("#BENCH timer_overhead_cycles=%lu cpu_mhz_measured=%.2f (nilai di kolom R adalah siklus MENTAH, belum dikurangi overhead)\n",
-                  (unsigned long)g_timer_overhead, g_mhz_measured);
-    Serial.printf("#BENCH_COLUMNS R,CRYPTO,algorithm,payload_B,iter,pos,enc_cycles,dec_cycles,dec_ok\n");
+/* Rekam 100 hasil baca BME280 (payload 16 B) sebelum BENCH. Waktu membaca sensor tidak dihitung. */
+static const char *record_bme() {
+    ensure_sensor();
+    for (int i = 0; i < BME_RECORDS; i++) {
+        Reading r = read_sensor((uint32_t)(i + 1));
+        pack_bme(g_bme_rec[i], (uint32_t)(i + 1), r);
+    }
+    return g_sensor_ok ? "BME280" : "SYNTH";
+}
+
+/* Satu blok = satu algoritma x satu payload x satu percobaan: pemanasan BENCH_WARMUP (tidak dicatat),
+ * lalu `ops` operasi; tiap operasi = enkripsi (diukur) + dekripsi (diukur) + cek plaintext (tidak diukur). */
+static unsigned run_block(const aead_algo_t *al, int ptype, size_t n, int ops, unsigned *warm_fail) {
+    unsigned fails = 0;
     uint8_t nonce[16];
+    if (ptype < BENCH_N_SYN) fill_synth(g_pt, n);
+    for (int w = 0; w < BENCH_WARMUP; w++) {
+        if (ptype == BENCH_N_SYN) memcpy(g_pt, g_bme_rec[w % BME_RECORDS], n);
+        make_nonce(al, nonce);
+        al->encrypt(g_key, nonce, g_ad, g_adlen, g_pt, n, g_ct);
+        if (al->decrypt(g_key, nonce, g_ad, g_adlen, g_ct, n + al->tag_len, g_dec) != 0) fails++;
+        g_sink ^= g_dec[0];
+    }
+    *warm_fail = fails;
+    fails = 0;
+    for (int it = 0; it < ops; it++) {
+        if (ptype == BENCH_N_SYN) memcpy(g_pt, g_bme_rec[it % BME_RECORDS], n);   /* di luar jendela waktu */
+        make_nonce(al, nonce);                                                     /* di luar jendela waktu */
+        g_enc_cyc[it] = time_cycles_critical([&] {
+            al->encrypt(g_key, nonce, g_ad, g_adlen, g_pt, n, g_ct);
+        });
+        g_sink ^= g_ct[n];
+        int rc = -1;
+        g_dec_cyc[it] = time_cycles_critical([&] {
+            rc = al->decrypt(g_key, nonce, g_ad, g_adlen, g_ct, n + al->tag_len, g_dec);
+        });
+        g_dec_ok[it] = (rc == 0 && memcmp(g_dec, g_pt, n) == 0) ? 1 : 0;
+        if (!g_dec_ok[it]) fails++;
+        g_sink ^= g_dec[0];
+    }
+    return fails;
+}
+
+static void cmd_bench(int trials, int ops) {
+    if (!g_nalgs) { Serial.printf("!ERR build ini tidak memuat algoritma (env baseline)\n"); return; }
+    if (trials < 1) trials = BENCH_TRIALS;
+    if (ops < 1 || ops > BENCH_OPS) ops = BENCH_OPS;
+    const int syn[BENCH_N_SYN] = BENCH_SYN_SIZES;
+    led(LED_BLUE);
+    const char *bme_src = record_bme();
+    bytes2hex(g_ad, g_adlen, g_out);
+    Serial.printf("#BENCH_BEGIN trials=%d ops=%d warmup=%d algorithms=%d bme_src=%s core=%d ad_hex=%s\n", trials, ops,
+                  BENCH_WARMUP, g_nalgs, bme_src, (int)xPortGetCoreID(), g_out);
+    Serial.printf("#BENCH c0_median_cycles=%lu c0_min_cycles=%lu cpu_mhz_measured=%.2f (kolom R = siklus MENTAH, C0 belum dikurangkan)\n",
+                  (unsigned long)g_c0_median, (unsigned long)g_c0_min, g_mhz_measured);
+    for (int i = 0; i < BME_RECORDS; i++) {          /* simpan payload BME280 yang dipakai, agar dapat diulang */
+        bytes2hex(g_bme_rec[i], BME_PAYLOAD_LEN, g_out);
+        Serial.printf("#BMEREC %d %s\n", i, g_out);
+    }
+    Serial.printf("#BENCH_COLUMNS B,trial,pos,algorithm,payload_type,payload_B,warmup_fail | R,op,enc_cycles,dec_cycles,dec_ok\n");
     unsigned long total_fail = 0;
-    for (int si = 0; si < BENCH_NSIZES; si++) {
-        const size_t n = (size_t)sizes[si];
-        for (int a = 0; a < g_nalgs; a++) {                 /* pemanasan: isi cache instruksi dan data */
-            const aead_algo_t *al = g_algs[a];
-            for (int w = 0; w < BENCH_WARMUP; w++) {
-                fill_payload(g_pt, n, BENCH_SEED, (uint32_t)n, 0xFFFF0000u + (uint32_t)w);
-                fill_random(nonce, al->nonce_len);
-                al->encrypt(g_key, nonce, g_ad, g_adlen, g_pt, n, g_ct);
-                g_sink ^= g_ct[0];
-                if (al->decrypt(g_key, nonce, g_ad, g_adlen, g_ct, n + al->tag_len, g_dec) != 0) total_fail++;
-            }
-        }
-        for (int it = 0; it < iters; it++) {
-            fill_payload(g_pt, n, BENCH_SEED, (uint32_t)n, (uint32_t)it);  /* payload sama untuk semua algoritma */
-            for (int k = 0; k < g_nalgs; k++) {
-                const int a = (g_nalgs == 2) ? ((it & 1) ? 1 - k : k) : k;   /* urutan berselang-seling */
+    for (int t = 1; t <= trials; t++) {
+        for (int pt = 0; pt <= BENCH_N_SYN; pt++) {
+            const size_t n = (pt < BENCH_N_SYN) ? (size_t)syn[pt] : (size_t)BME_PAYLOAD_LEN;
+            char ptname[12];
+            if (pt < BENCH_N_SYN) snprintf(ptname, sizeof ptname, "SYN%u", (unsigned)n);
+            else snprintf(ptname, sizeof ptname, "BME%u", (unsigned)n);
+            for (int pos = 0; pos < g_nalgs; pos++) {
+                /* percobaan ganjil: algoritma ke-0 (ASCON) dulu; genap: algoritma ke-1 (TinyJAMBU) dulu */
+                const int a = (g_nalgs == 2 && (t % 2 == 0)) ? 1 - pos : pos;
                 const aead_algo_t *al = g_algs[a];
-                fill_random(nonce, al->nonce_len);                           /* di luar jendela waktu */
-                g_enc_cyc[k][it] = time_cycles_critical([&] {
-                    al->encrypt(g_key, nonce, g_ad, g_adlen, g_pt, n, g_ct);
-                });
-                g_sink ^= g_ct[n];
-                int rc = -1;
-                g_dec_cyc[k][it] = time_cycles_critical([&] {
-                    rc = al->decrypt(g_key, nonce, g_ad, g_adlen, g_ct, n + al->tag_len, g_dec);
-                });
-                g_dec_ok[k][it] = (rc == 0 && memcmp(g_dec, g_pt, n) == 0) ? 1 : 0;
-                if (!g_dec_ok[k][it]) total_fail++;
-                g_sink ^= g_dec[0];
+                unsigned wf = 0;
+                total_fail += run_block(al, pt, n, ops, &wf);
+                total_fail += wf;
+                /* cetak SETELAH pengukuran blok selesai, agar I/O serial tidak mengganggu waktu */
+                Serial.printf("B,%d,%d,%s,%s,%u,%u\n", t, pos, al->name, ptname, (unsigned)n, wf);
+                for (int it = 0; it < ops; it++)
+                    Serial.printf("R,%d,%lu,%lu,%d\n", it, (unsigned long)g_enc_cyc[it], (unsigned long)g_dec_cyc[it],
+                                  g_dec_ok[it]);
+                Serial.flush();
+                delay(1);                                   /* beri kesempatan task lain berjalan (di luar pengukuran) */
             }
         }
-        /* cetak SETELAH pengukuran selesai, agar I/O serial tidak mengganggu waktu */
-        for (int it = 0; it < iters; it++)
-            for (int k = 0; k < g_nalgs; k++) {
-                const int a = (g_nalgs == 2) ? ((it & 1) ? 1 - k : k) : k;   /* sama dengan saat pengukuran */
-                Serial.printf("R,CRYPTO,%s,%d,%d,%d,%lu,%lu,%d\n", g_algs[a]->name, (int)n, it, k,
-                              (unsigned long)g_enc_cyc[k][it], (unsigned long)g_dec_cyc[k][it], g_dec_ok[k][it]);
-            }
-        Serial.flush();
+        Serial.printf("#TRIAL_END %d/%d\n", t, trials);
     }
     Serial.printf("#BENCH_END failures=%lu\n", total_fail);
     g_run_fail = total_fail > 0;
@@ -529,8 +633,7 @@ static void cmd_pipe(int n, int interval_ms) {
     ensure_sensor();
     Serial.printf("#PIPE_BEGIN n=%d interval_ms=%d sensor=%s\n", n, interval_ms, g_sensor_ok ? "BME280" : "SYNTH(sensor tidak terdeteksi)");
     Serial.printf("#PIPE_COLUMNS R,PIPE,algorithm,seq,sensor_src,t_sensor_us,t_format_us,t_enc_us,t_tx_us,payload_B,packet_B,temp_C,hum_pct,pres_hPa\n");
-    Serial.printf("#PIPE_NOTE t_tx = pengiriman paket (hex) lewat UART + flush; ukuran hex = 2x byte. Sensor/payload sama untuk kedua algoritma pada seq yang sama.\n");
-    static char pay[160];
+    Serial.printf("#PIPE_NOTE payload = 16 B biner (seq, suhu x100, kelembapan x100, tekanan Pa; LE). t_tx = pengiriman paket (hex) lewat UART + flush; ukuran hex = 2x byte. Sensor/payload sama untuk kedua algoritma pada seq yang sama.\n");
     for (int seq = 1; seq <= n; seq++) {
         if (Serial.available()) {                           /* byte apa pun dari PC = hentikan PIPE */
             while (Serial.available()) Serial.read();
@@ -540,21 +643,18 @@ static void cmd_pipe(int n, int interval_ms) {
         led(g_sensor_ok ? LED_GREEN : LED_AMBER);           /* terang: sedang memproses paket (di luar jendela ukur) */
         Reading r;
         uint32_t c_sensor = 0, c_format = 0;
-        int plen = 0;
+        const int plen = BME_PAYLOAD_LEN;
         { uint32_t t0 = ESP.getCycleCount(); r = read_sensor((uint32_t)seq); c_sensor = ESP.getCycleCount() - t0; }
         {
             uint32_t t0 = ESP.getCycleCount();
-            plen = snprintf(pay, sizeof pay, "{\"id\":\"%s\",\"seq\":%d,\"t\":%.2f,\"h\":%.2f,\"p\":%.2f}",
-                            DEVICE_ID, seq, (double)r.t, (double)r.h, (double)r.p);
+            pack_bme(g_pt, (uint32_t)seq, r);
             c_format = ESP.getCycleCount() - t0;
         }
-        if (plen < 0 || plen >= (int)sizeof pay) { Serial.printf("!ERR payload terpotong\n"); continue; }
-        memcpy(g_pt, pay, (size_t)plen);
         for (int k = 0; k < g_nalgs; k++) {
             const int a = (g_nalgs == 2) ? ((seq & 1) ? 1 - k : k) : k;
             const aead_algo_t *al = g_algs[a];
             uint8_t nonce[16];
-            fill_random(nonce, al->nonce_len);
+            make_nonce(al, nonce);
             uint32_t c_enc = time_cycles_critical([&] {
                 al->encrypt(g_key, nonce, g_ad, g_adlen, g_pt, (size_t)plen, g_ct);
             });
@@ -603,7 +703,7 @@ static void cmd_led(int argc, char **argv) {
 }
 
 static void cmd_help() {
-    Serial.printf("#HELP INFO | I2C [sda scl | SCAN] | LED TEST | SELFTEST | MEM | BENCH [iters<=%d] | PIPE [n] [interval_ms] | KAT/KATD <ALG> <key> <nonce> <ad|-> <pt|ct|->\n", BENCH_MAX_ITERS);
+    Serial.printf("#HELP INFO | I2C [sda scl | SCAN] | LED TEST | SELFTEST | MEM | BENCH [trials] [ops<=%d] | PIPE [n] [interval_ms] | KAT/KATD <ALG> <key> <nonce> <ad|-> <pt|ct|->\n", BENCH_OPS);
 }
 
 static int split(char *line, char **argv, int maxn) {
@@ -630,7 +730,7 @@ static void handle_line(char *line) {
     else if (!strcmp(cmd, "LED")) cmd_led(argc, argv);
     else if (!strcmp(cmd, "MEM")) cmd_mem();
     else if (!strcmp(cmd, "SELFTEST")) cmd_selftest();
-    else if (!strcmp(cmd, "BENCH")) cmd_bench(argc > 1 ? atoi(argv[1]) : -1);
+    else if (!strcmp(cmd, "BENCH")) cmd_bench(argc > 1 ? atoi(argv[1]) : -1, argc > 2 ? atoi(argv[2]) : -1);
     else if (!strcmp(cmd, "PIPE")) cmd_pipe(argc > 1 ? atoi(argv[1]) : -1, argc > 2 ? atoi(argv[2]) : -1);
     else if (!strcmp(cmd, "KAT")) cmd_kat(false, argv, argc);
     else if (!strcmp(cmd, "KATD")) cmd_kat(true, argv, argc);
@@ -638,13 +738,26 @@ static void handle_line(char *line) {
 }
 
 /* ------------------------------------------------------------------ setup / loop */
+/* C0 = median selisih cycle counter pada C0_SAMPLES pengukuran kosong (histogram, tanpa alokasi). */
 static void calibrate() {
-    uint32_t best = 0xFFFFFFFFu;
-    for (int i = 0; i < 2000; i++) {
+    static uint32_t hist[256];
+    uint32_t over = 0, mn = 0xFFFFFFFFu, mx = 0;
+    memset(hist, 0, sizeof hist);
+    for (int i = 0; i < C0_SAMPLES; i++) {
         uint32_t c = time_cycles_critical([] {});
-        if (c < best) best = c;
+        if (c < 256) hist[c]++; else over++;
+        if (c < mn) mn = c;
+        if (c > mx) mx = c;
     }
-    g_timer_overhead = best;
+    uint32_t acc = 0, med = 255;
+    for (uint32_t v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc * 2 >= (uint32_t)C0_SAMPLES) { med = v; break; }
+    }
+    g_c0_median = med;
+    g_c0_min = mn;
+    g_c0_max = mx;
+    (void)over;
     uint32_t c0 = ESP.getCycleCount();
     int64_t u0 = esp_timer_get_time();
     delay(100);
@@ -657,13 +770,15 @@ void setup() {
     Serial.begin(SERIAL_BAUD);
     delay(300);
 #ifdef USE_ASCON
-    g_algs[g_nalgs++] = &ASCON128;
+    g_algs[g_nalgs++] = &ASCON_AEAD128;
 #endif
 #ifdef USE_TINYJAMBU
     g_algs[g_nalgs++] = &TINYJAMBU128;
 #endif
     hex2bytes(DEMO_KEY_HEX, g_key, sizeof g_key);
-    memcpy(g_ad, DEVICE_ID, g_adlen);
+    memcpy(g_ad, DEVICE_ID, 6);
+    g_ad[6] = (uint8_t)(PAYLOAD_FORMAT_VERSION & 0xFF);
+    g_ad[7] = (uint8_t)(PAYLOAD_FORMAT_VERSION >> 8);
     for (int t = 0; t < 5 && !g_sensor_ok; t++) {   /* beri modul waktu siap; berhenti segera setelah terdeteksi */
         init_sensor();
         if (!g_sensor_ok) delay(100);

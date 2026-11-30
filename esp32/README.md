@@ -1,137 +1,82 @@
-# Benchmark ASCON-128 vs TinyJAMBU-128 di ESP32-S3 + BME280
+# Benchmark ASCON-AEAD128 vs TinyJAMBU-128 di ESP32-S3 + BME280 (firmware 2.0.0)
 
-Versi perangkat keras dari program simulasi di folder induk. Satu firmware memuat **kedua algoritma dengan
-antarmuka dan harness yang sama**; PC hanya bertugas memerintah, merekam, dan menganalisis.
+Firmware dan alat PC untuk BAB II proposal, dengan **31 percobaan x 1000 operasi**. Satu firmware memuat kedua
+algoritma dengan antarmuka dan harness yang sama; PC hanya memerintah, merekam, dan menganalisis.
 
-> **Status verifikasi (baca dulu).** Kode ini **belum pernah dikompilasi untuk Xtensa/ESP32-S3 dan belum pernah
-> dijalankan di papan**, karena lingkungan tempat saya mengerjakannya tidak punya PlatformIO maupun papan Anda.
-> Yang sudah saya uji: (1) inti kripto C identik dengan `crypto_utils.py` pada 1.400 kombinasi panjang AD/plaintext
-> (x86, ASan+UBSan, 0 selisih) dan lolos vektor NIST ASCON count=1; (2) `main.cpp` dikompilasi tanpa peringatan untuk
-> keempat environment memakai stub Arduino lalu dijalankan di PC; (3) logger, KAT-serial, dan `analyze.py` berjalan
-> ujung-ke-ujung terhadap firmware itu. Yang **belum** terbukti: build PlatformIO sungguhan, API library BME280 di papan,
-> pin I2C pada papan Anda, dan seluruh angka waktu/memori. Bila build gagal, kirim log lengkapnya.
+> **Status verifikasi.** Firmware 2.0.0 **belum dikompilasi untuk Xtensa dan belum dijalankan di papan** (perubahan dibuat
+> di lingkungan tanpa PlatformIO dan tanpa papan). Yang sudah diuji di PC (gcc x86, `-Wall -Wextra`, 0 peringatan):
+> KAT 1089/1089 untuk kedua algoritma (langsung dan lewat `kat_serial.py`), C sama dengan Python pada 1.400 kasus,
+> dan alur logger -> analisis ujung-ke-ujung dengan 31 x 1000 operasi. Data lama di `results_esp32_*` dibuat dengan
+> firmware 1.x (Ascon-128 v1.2, payload JSON) dan **tidak sebanding** dengan firmware ini.
 
-## 1. Cara kerja
+## 1. Kesesuaian dengan BAB II proposal
 
-```
- BME280 --I2C--> ESP32-S3 (firmware) --UART/USB--> PC (Python)
-                   |                                  |
-   sensor -> payload JSON -> enkripsi AEAD -> kirim   esp32_logger.py: kirim perintah, rekam CSV,
-   (waktu tiap tahap dicatat terpisah)                dekripsi ulang tiap paket di PC (uji ujung-ke-ujung)
-                                                      kat_serial.py : uji vektor resmi NIST di perangkat
-                                                      analyze.py    : tabel, uji statistik, grafik, report.html
-```
-
-Firmware menunggu perintah per baris lewat Serial (115200 baud):
-
-| Perintah | Fungsi | Mengukur |
-|---|---|---|
-| `INFO` | metadata: chip, clock nominal dan **terukur**, flag optimasi, sensor, algoritma | - |
-| `I2C` | pindai bus I2C, baca chip-ID (0x60 = BME280, 0x58 = BMP280 tanpa kelembapan) | diagnosis kabel |
-| `SELFTEST` | vektor NIST ASCON count=1 + 4 vektor regresi buatan Python (**bukan resmi**) | build benar |
-| `BENCH [n]` | kripto murni 64/256/1024 B, enkripsi dan dekripsi, urutan algoritma **berselang-seling** per iterasi, payload identik, pemanasan 20x | siklus CPU dan µs |
-| `PIPE [n] [ms]` | sensor -> payload JSON -> enkripsi -> kirim paket hex; **empat waktu dipisah** | µs per tahap |
-| `KAT/KATD ...` | enkripsi/dekripsi satu vektor hex (dipakai `kat_serial.py`) | kesesuaian standar |
-| `MEM` | heap, stack, ukuran sketch | memori runtime |
-
-Metode ukur kripto: `ESP.getCycleCount()` di dalam critical section; overhead pembacaan timer dikalibrasi
-(minimum 2000 pembacaan) dan dilaporkan di metadata; `µs = siklus / clock terukur`. Nonce acak (`esp_random`) dibuat
-**di luar** jendela waktu. Tidak ada alokasi dinamis.
+| Proposal | Implementasi |
+|---|---|
+| ASCON-AEAD128 (NIST SP 800-232), kode ascon-c `crypto_aead/asconaead128/ref`, CC0 | `firmware/src/ascon_aead128/` disalin **tanpa perubahan** (commit di `SUMBER.txt`); `ascon_aead128_wrap.c` hanya menyesuaikan urutan argumen |
+| TinyJAMBU-128 v2 | `tinyjambu128.c` (C portabel gaya referensi, ditulis dari spesifikasi v2), lolos 1089/1089 vektor v2 |
+| Payload sintetis 16/64/256 B, byte ke-i = (7i + 13) mod 256 | `fill_synth()` |
+| Payload BME280 16 B: seq, suhu x100, kelembapan x100, tekanan Pa (4 x 4 B, LE); 100 bacaan direkam lalu dipakai bergiliran | `pack_bme()`, `record_bme()`; disimpan ke `bme_records.csv` |
+| Nonce = penghitung 64 bit per pesan, sisanya nol | `make_nonce()` (di luar jendela waktu) |
+| AD 8 B (ID perangkat + versi format) | `S3-N01` + `0x0001` LE (`config.h`) |
+| Satu core, Wi-Fi/BT mati, tanpa cetak serial di jendela ukur, buffer statis SRAM internal, interupsi mati selama satu operasi | `loop()` berjalan di task Arduino yang disematkan ke core 1 (`#INFO core=`); critical section per operasi; data dicetak setelah tiap blok |
+| Pemanasan 100 operasi per kombinasi, tidak dicatat | `BENCH_WARMUP 100` (per blok) |
+| **31 percobaan x 1000 operasi** | `BENCH_TRIALS 31`, `BENCH_OPS 1000` |
+| Urutan: percobaan ganjil ASCON dulu, genap TinyJAMBU dulu | `cmd_bench()` |
+| Cycle counter, C0 = median 10.000 pengukuran kosong, dikurangkan | `calibrate()`; dikurangkan di `analisis_proposal.py` (CSV menyimpan siklus mentah) |
+| Flash/RAM statis dari selisih build terhadap baseline | env `baseline` / `ascon_only` / `tinyjambu_only` |
+| Stack dari selisih high-water mark di task terpisah; heap `MALLOC_CAP_INTERNAL` | perintah `MEM` -> `memori_per_algoritma.csv` |
+| Median, rata-rata, min, maks, SD; rumus (1)-(7); Shapiro-Wilk -> t/Wilcoxon berpasangan; Holm 8 uji; bootstrap CI | `analisis_proposal.py` |
 
 ## 2. Perangkat keras
 
 | BME280 | ESP32-S3 |
 |---|---|
-| VCC / VIN | 3V3 (jangan 5V kecuali modul Anda jelas bertuliskan toleran 5V) |
+| VCC / VIN | 3V3 |
 | GND | GND |
-| SDA | GPIO 8 |
-| SCL | GPIO 9 |
-| SDO (bila ada) | GND = alamat 0x76, VCC = 0x77 (firmware mencoba keduanya) |
+| SDA | GPIO 6 |
+| SCL | GPIO 7 |
 
-Pin lain boleh dipakai: ubah `-DPIN_I2C_SDA=..` dan `-DPIN_I2C_SCL=..` di `firmware/platformio.ini`.
-Sensor yang dijual sebagai "BME280" kadang sebenarnya **BMP280** (tanpa kelembapan). Perintah `I2C` akan menunjukkan
-chip-ID; jika 0x58, firmware memakai nilai sintetis berlabel `SYNTH` dan Anda perlu sensor BME280 asli untuk data nyata.
+Pin lain: ubah `-DPIN_I2C_SDA=..` dan `-DPIN_I2C_SCL=..` di `firmware/platformio.ini`.
 
-## 3. Menjalankan di VS Code (PlatformIO)
+## 3. Build dan upload (VS Code + PlatformIO)
 
-1. Pasang VS Code, lalu ekstensi **PlatformIO IDE** (tunggu instalasi selesai; butuh internet).
-2. **File > Open Folder** dan pilih folder `esp32/firmware` (bukan folder induk). Build pertama mengunduh toolchain
-   (beberapa menit).
-3. Colok papan ke port USB berlabel **UART** (pada DevKitC-1 ada dua port; yang berlabel UART memakai CP210x/CH340).
-   Bila driver belum ada, pasang driver CP210x/CH340. Hanya punya port USB native? Pakai environment `both_usbcdc`
-   (waktu transmisi pada mode itu bukan UART).
-4. Pilih environment di status bar bawah (ikon "Switch PlatformIO Project Environment"): **both** untuk data skripsi.
-5. Klik **Build** (centang), lalu **Upload** (panah). Gagal upload? Tahan tombol BOOT, tekan RST, lepas BOOT, ulangi Upload.
-6. Klik **Serial Monitor** (ikon colokan). Anda harus melihat `#READY ... algorithms=2 sensor=BME280`. Ketik:
-   `INFO`, `I2C`, `SELFTEST`, `PIPE 3 1000`, `BENCH 50`.
-7. **Tutup Serial Monitor** sebelum memakai alat Python: hanya satu program boleh membuka port.
+1. Buka folder `esp32/firmware`, pilih environment **both**, Build, Upload.
+2. Serial Monitor 115200: harus muncul `#READY fw=2.0.0 ... algorithms=2 sensor=BME280`.
+   Coba `INFO`, `SELFTEST` (6 vektor KAT harus PASS), `BENCH 1 50`, `PIPE 3 1000`, `MEM`.
+3. Tutup Serial Monitor sebelum menjalankan alat Python.
+4. Flash/RAM statis: build `baseline`, `ascon_only`, `tinyjambu_only`, catat baris `RAM:` dan `Flash:` dari output build,
+   lalu hitung selisih terhadap `baseline`.
 
-Versi yang dikunci: `espressif32@6.9.0` (Arduino core 2.0.17, saya cek rilisnya ada), Adafruit BME280 Library 2.2.4,
-Adafruit Unified Sensor 1.1.14. Catat versi yang benar-benar terpasang di bab metodologi.
-
-## 4. Mengambil data untuk skripsi
-
-Di terminal VS Code (folder induk `benchmark-lwc`):
+## 4. Mengambil data
 
 ```bash
-python -m venv .venv
-.venv\Scripts\activate            # Linux/macOS: source .venv/bin/activate
 pip install -r esp32/requirements.txt
-
 python esp32/pc_tools/esp32_logger.py --list-ports
-python esp32/pc_tools/esp32_logger.py --port COM5 --out results_esp32 --iters 500 --pipe-n 30 \
-       --note "env=both -O2, suhu ruang ..., catu USB laptop"
-python esp32/pc_tools/kat_serial.py   --port COM5 --out results_esp32      # setelah berkas KAT resmi ada di kat/
-python analyze.py --results results_esp32                                  # -> results_esp32/report.html
+python esp32/pc_tools/kat_serial.py   --port COM12 --out results_proposal          # 1089 vektor per algoritma DI papan
+python esp32/pc_tools/esp32_logger.py --port COM12 --out results_proposal --pipe-n 30 \
+       --note "fw 2.0.0 env=both -O2, suhu ruang ..., catu USB laptop"
+python analisis_proposal.py --results results_proposal                            # -> results_proposal/analisis/
 ```
 
-Logger berhenti bila `SELFTEST` gagal, mencatat dekripsi gagal, dan **mendekripsi ulang setiap paket PIPE di PC**.
-Keluaran: `crypto_only_results.csv` (mentah, termasuk `enc_cycles`/`dec_cycles`), `pipeline_results.csv`,
-`memori_perangkat.txt`, `run_metadata.json`, lalu ringkasan, grafik, dan `report.html` dari `analyze.py`.
+Default logger = 31 percobaan x 1000 operasi x 4 payload x 2 algoritma = 248.000 baris (496.000 pengukuran).
+Perkiraan waktu 7-10 menit, terutama untuk mengirim data lewat UART 115200. Jangan mencabut kabel selama BENCH.
 
-Saran desain eksperimen (asumsi saya, bukan keharusan): ulangi seluruh sesi minimal 3 kali dengan reset papan di antaranya
-dan bandingkan antar-sesi; jaga suhu ruang dan catu daya tetap; jangan membuka aplikasi serial lain; jalankan `PIPE`
-dengan jeda 1000 ms agar tidak menumpuk dengan pembacaan sensor.
+## 5. Validasi
 
-### Flash dan RAM (per algoritma)
-
-Build tiap environment, salin dua baris `RAM:` dan `Flash:` dari output PlatformIO, lalu hitung selisih terhadap `baseline`
-(biaya algoritma = selisih, bukan total). Isi tabel ini dari output build Anda sendiri:
-
-| Environment | Flash (byte) | RAM statis (byte) | Delta Flash vs baseline | Delta RAM vs baseline |
-|---|---|---|---|---|
-| baseline | [DATA BENCHMARK] | [DATA BENCHMARK] | 0 | 0 |
-| ascon_only | [DATA BENCHMARK] | [DATA BENCHMARK] | [DATA BENCHMARK] | [DATA BENCHMARK] |
-| tinyjambu_only | [DATA BENCHMARK] | [DATA BENCHMARK] | [DATA BENCHMARK] | [DATA BENCHMARK] |
-| both | [DATA BENCHMARK] | [DATA BENCHMARK] | [DATA BENCHMARK] | [DATA BENCHMARK] |
-
-Pemakaian stack per algoritma **tidak diukur** oleh program ini.
-
-## 5. Validasi: yang sudah dan belum
-
-* **ASCON-128:** lolos vektor NIST count=1 (di perangkat lewat `SELFTEST`). Itu hanya PT dan AD kosong; jalur multi-blok
-  baru terbukti lewat KAT lengkap (`kat_serial.py`) atau, sementara, lewat kecocokan dengan Python (1.400 kasus).
-* **TinyJAMBU-128:** **belum ada bukti kesesuaian bit-exact dengan standar.** Vektor `REGRESI_PY` hanya membuktikan C
-  sama dengan Python, dan Python ditulis dari spesifikasi yang sama oleh orang yang sama, jadi kesalahan interpretasi
-  akan ikut terbawa di keduanya. Letakkan `LWC_AEAD_KAT_128_96.txt` **resmi** NIST di `kat/`, jalankan `kat_serial.py`;
-  baru setelah lolos penuh Anda boleh menulis "sesuai spesifikasi". Jangan melanjutkan ke bab hasil bila gagal.
-* `kat_serial.py` tidak dapat memeriksa keaslian berkas KAT; jangan memakai berkas buatan sendiri sebagai bukti.
-* Varian ASCON di sini adalah **Ascon-128 v1.2**, bukan Ascon-AEAD128 (NIST SP 800-232).
+* KAT: `kat/LWC_AEAD_KAT_128_128.txt` (ascon-c, resmi tim ASCON) dan
+  `kat/TinyJAMBU-128_v2_rweather-lwc-finalists.txt` (salinan pihak ketiga; sumbernya di `kat/README.txt`).
+  Bila Anda memperoleh `LWC_AEAD_KAT_128_96.txt` dari paket submisi final-round NIST, letakkan di `kat/`; berkas itu dipakai lebih dulu.
+* `SELFTEST` di papan memuat vektor count 1, 530, dan 1089 dari kedua berkas di atas.
+* Setiap paket PIPE didekripsi ulang di PC (payload biner 16 B dicocokkan dengan nilai sensor).
 
 ## 6. Batasan (tulis di metodologi)
 
-1. Implementasi = **C portabel gaya referensi**, tidak dioptimasi untuk Xtensa. ASCON memakai operasi 64-bit pada CPU
-   32-bit, TinyJAMBU memakai operasi 32-bit; ini kemungkinan memengaruhi peringkat, tetapi itu dugaan saya
-   (**estimasi/asumsi, bukan hasil eksperimen**). Hasil berlaku untuk implementasi ini dan flag `-O2` ini saja.
-2. Kode berjalan dari flash lewat cache; pemanasan mengurangi tetapi tidak menghilangkan efek cache. Interupsi inti
-   yang sama dimatikan selama pengukuran, inti lain tetap berjalan.
-3. `t_tx` = pengiriman paket **dalam hex** lewat UART 115200 + `flush()`; ukuran hex = 2x byte, sehingga ini terutama
-   mencerminkan jumlah byte (tag 16 B vs 8 B), bukan kecepatan algoritma. `t_sensor` (sekitar milidetik, ditentukan
-   sensor/I2C) jauh melebihi waktu enkripsi: jangan mencampur ketiganya.
-4. Energi tidak diukur. Keamanan, kinerja, dan efisiensi sumber daya adalah tiga dimensi terpisah: algoritma yang lebih cepat
-   atau lebih hemat RAM tidak otomatis lebih aman.
-5. Kunci demo (`000102...0F`) ada di kode: hanya untuk benchmark.
-6. Pengukuran dan sensor tersambung ke satu papan; variasi antar-papan, suhu chip, dan catu daya adalah faktor tak terkontrol.
+1. Implementasi = C referensi/portabel, tidak dioptimasi untuk Xtensa; hasil berlaku untuk kode dan flag `-O2` ini.
+2. Kode berjalan dari flash lewat cache; pemanasan mengurangi tetapi tidak menghilangkan efek cache.
+3. `t_tx` di PIPE = kirim hex lewat UART (2x ukuran byte), bukan waktu kripto.
+4. Energi tidak diukur. Keamanan, kinerja, dan efisiensi sumber daya adalah dimensi terpisah.
+5. Kunci demo `000102...0F` ada di kode: hanya untuk benchmark.
 
 ## 7. Masalah umum
 
@@ -159,7 +104,7 @@ Data dari mode ini otomatis ditandai `host_stub` di `report.html` dan grafik: wa
 
 ```
 esp32/
-  firmware/            proyek PlatformIO (src/: main.cpp, config.h, aead.h, ascon128.c, tinyjambu128.c)
+  firmware/            proyek PlatformIO (src/: main.cpp, config.h, aead.h, ascon_aead128_wrap.c, ascon_aead128/, tinyjambu128.c)
   pc_tools/            esp32_logger.py, kat_serial.py, serial_link.py
   host_test/           stub Arduino, Makefile, xcheck.c, crossmatch.py (uji di PC)
   requirements.txt

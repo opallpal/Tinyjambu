@@ -14,7 +14,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 from crypto_utils import get_cipher  # noqa: E402
 
-ALGS = {"ASCON-128": (16, 16), "TinyJAMBU-128": (16, 12)}
+ALGS = {"ASCON-AEAD128": (16, 16), "TinyJAMBU-128": (16, 12)}
 
 
 def main():

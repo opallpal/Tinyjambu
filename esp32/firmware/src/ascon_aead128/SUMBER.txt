@@ -1,0 +1,6 @@
+Sumber : https://github.com/ascon/ascon-c
+Folder : crypto_aead/asconaead128/ref (Ascon-AEAD128, NIST SP 800-232)
+Commit : 446347f21b209f3921c65ece70027c366cbe1693
+Lisensi: CC0-1.0 (lihat LICENSE)
+Perubahan: TIDAK ADA. Berkas disalin apa adanya; printstate.c tidak disertakan karena
+          hanya dipakai bila ASCON_PRINT_STATE didefinisikan (tidak didefinisikan di sini).

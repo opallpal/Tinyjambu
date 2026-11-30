@@ -11,7 +11,7 @@ Memverifikasi implementasi terhadap berkas Known-Answer Test (KAT) RESMI format 
     CT = ...            (CT = ciphertext || tag)
 
 Letakkan berkas KAT resmi di folder `kat/` dengan nama standar paket submisi NIST LWC:
-    ASCON-128      -> kat/LWC_AEAD_KAT_128_128.txt
+    ASCON-AEAD128  -> kat/LWC_AEAD_KAT_128_128.txt
     TinyJAMBU-128  -> kat/LWC_AEAD_KAT_128_96.txt
 (atau tunjuk berkas lain dengan --file dan --algo).
 
@@ -32,9 +32,11 @@ import sys
 from crypto_utils import CIPHERS, get_cipher
 
 KAT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kat")
+# Urutan = prioritas. Nama pertama = nama berkas di paket submisi NIST; nama berikutnya = salinan
+# yang sudah ada di folder kat/ (sumbernya dicatat di kat/README.txt).
 KAT_FILENAMES = {
-    "ASCON-128": "LWC_AEAD_KAT_128_128.txt",
-    "TinyJAMBU-128": "LWC_AEAD_KAT_128_96.txt",
+    "ASCON-AEAD128": ["LWC_AEAD_KAT_128_128.txt"],
+    "TinyJAMBU-128": ["LWC_AEAD_KAT_128_96.txt", "TinyJAMBU-128_v2_rweather-lwc-finalists.txt"],
 }
 
 _FIELD = re.compile(r"^\s*(Count|Key|Nonce|PT|AD|CT)\s*=\s*([0-9A-Fa-f]*)\s*$")
@@ -42,12 +44,12 @@ _FIELD = re.compile(r"^\s*(Count|Key|Nonce|PT|AD|CT)\s*=\s*([0-9A-Fa-f]*)\s*$")
 
 def find_kat_file(algo: str):
     """Mengembalikan path berkas KAT standar untuk algoritma, atau None."""
-    fname = KAT_FILENAMES.get(algo)
-    if not fname or not os.path.isdir(KAT_DIR):
+    if not os.path.isdir(KAT_DIR):
         return None
-    for f in os.listdir(KAT_DIR):
-        if f.lower() == fname.lower():
-            return os.path.join(KAT_DIR, f)
+    files = {f.lower(): f for f in os.listdir(KAT_DIR)}
+    for fname in KAT_FILENAMES.get(algo, []):
+        if fname.lower() in files:
+            return os.path.join(KAT_DIR, files[fname.lower()])
     return None
 
 

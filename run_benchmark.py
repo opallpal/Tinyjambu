@@ -22,7 +22,7 @@ Pemakaian:
     python run_benchmark.py                    # penuh: 31 pengulangan
     python run_benchmark.py --quick            # uji cepat (5 pengulangan)
     python run_benchmark.py --scenario S0      # hanya kripto murni
-    python run_benchmark.py --algorithms ASCON-128
+    python run_benchmark.py --algorithms ASCON-AEAD128
 """
 
 import argparse

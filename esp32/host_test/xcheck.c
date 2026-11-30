@@ -30,7 +30,7 @@ int main(void) {
         if (sscanf(line, "%63s %16383s %16383s %16383s %16383s", f[0], f[1], f[2], f[3], f[4]) != 5) continue;
         const aead_algo_t *a = NULL;
 #ifdef USE_ASCON
-        if (!strcmp(f[0], "ASCON-128")) a = &ASCON128;
+        if (!strcmp(f[0], "ASCON-AEAD128")) a = &ASCON_AEAD128;
 #endif
 #ifdef USE_TINYJAMBU
         if (!strcmp(f[0], "TinyJAMBU-128")) a = &TINYJAMBU128;
