@@ -1,0 +1,135 @@
+<!doctype html><html lang='id'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Laporan Benchmark ASCON-128 vs TinyJAMBU-128</title><style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--line:#e4e3df;--warn-bg:#fff4d6;--warn-ink:#5c4300;--card:#ffffff}
+@media (prefers-color-scheme:dark){:root{--bg:#1a1a19;--ink:#f0efec;--ink2:#c3c2b7;--line:#3a3a37;--warn-bg:#3a2f10;--warn-ink:#f3d98a;--card:#222220}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,Segoe UI,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:1.6rem;margin:0 0 4px} h2{font-size:1.2rem;margin:32px 0 8px} h3{font-size:1rem;margin:20px 0 6px}
+p.sub{color:var(--ink2);margin:0 0 16px}
+.warn{background:var(--warn-bg);color:var(--warn-ink);border-radius:8px;padding:12px 16px;margin:12px 0}
+.warn ul{margin:6px 0 0 18px;padding:0}
+figure{margin:12px 0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px}
+figure img{max-width:100%;height:auto;display:block;margin:0 auto}
+figcaption{color:var(--ink2);font-size:.85rem;margin-top:6px}
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+table{border-collapse:collapse;width:100%;font-size:.82rem}
+th,td{padding:5px 9px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th{color:var(--ink2);font-weight:600;position:sticky;top:0;background:var(--card)}
+td:first-child,th:first-child{text-align:left}
+code{background:var(--line);padding:1px 5px;border-radius:4px}
+</style><main>
+<h1>Benchmark ASCON-128 vs TinyJAMBU-128</h1>
+<p class='sub'>Firmware C pada ESP32-S3 (perangkat keras) · dihasilkan 2026-11-18 12:46:52 · seed 2026</p>
+<div class='warn'><b>Baca sebelum memakai angka di skripsi</b><ul><li><b>ASCON-128</b>: KAT resmi NIST belum divalidasi. Hasil belum boleh diklaim sebagai implementasi standar (letakkan berkas KAT di folder <code>kat/</code> lalu jalankan <code>python kat_check.py</code>).</li><li><b>TinyJAMBU-128</b>: KAT resmi NIST belum divalidasi. Hasil belum boleh diklaim sebagai implementasi standar (letakkan berkas KAT di folder <code>kat/</code> lalu jalankan <code>python kat_check.py</code>).</li><li>Implementasi kripto = C portabel gaya referensi (tidak dioptimasi tangan untuk Xtensa); peringkat kecepatan bergantung pada implementasi dan flag kompiler, tidak dapat digeneralisasi ke implementasi lain.</li><li>Waktu kripto = ESP.getCycleCount() dalam critical section (satu inti); overhead timer dilaporkan di &#x27;bench&#x27;. Nilai mikrodetik = siklus / clock terukur. Efek cache instruksi flash dikurangi dengan pemanasan, tidak dihilangkan.</li><li>Tahap sensor dan transmisi (UART, hex 2x ukuran byte) bukan waktu kripto; jangan dicampur.</li><li>RAM/Flash diambil dari laporan build PlatformIO per environment dan perintah MEM, bukan dari data CSV ini.</li><li>Konsumsi energi tidak diukur.</li><li>Hasil TinyJAMBU belum boleh diklaim sesuai standar sebelum KAT resmi NIST lolos (kat_serial.py).</li><li>Payload BENCH sintetis deterministik (xorshift32, seed di metadata); payload PIPE berasal dari BME280 (atau SYNTH bila sensor tidak ada).</li></ul></div>
+<h2>Pipeline sensor -> payload -> enkripsi -> transmisi (µs per tahap)</h2><div class='tw'><table class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th>algorithm</th>
+      <th>sensor_src</th>
+      <th>n</th>
+      <th>t_sensor_us_mean</th>
+      <th>t_sensor_us_sd</th>
+      <th>t_format_us_mean</th>
+      <th>t_enc_us_mean</th>
+      <th>t_enc_us_sd</th>
+      <th>t_tx_us_mean</th>
+      <th>t_tx_us_sd</th>
+      <th>payload_B_mean</th>
+      <th>packet_B_mean</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>ASCON-128</td>
+      <td>BME280</td>
+      <td>1800</td>
+      <td>1.261e+04</td>
+      <td>17.9</td>
+      <td>218.8</td>
+      <td>158.5</td>
+      <td>12.54</td>
+      <td>2.16e+04</td>
+      <td>3769</td>
+      <td>61.38</td>
+      <td>93.39</td>
+    </tr>
+    <tr>
+      <td>TinyJAMBU-128</td>
+      <td>BME280</td>
+      <td>1800</td>
+      <td>1.261e+04</td>
+      <td>17.9</td>
+      <td>218.8</td>
+      <td>127.9</td>
+      <td>7.663</td>
+      <td>1.972e+04</td>
+      <td>3631</td>
+      <td>61.38</td>
+      <td>81.39</td>
+    </tr>
+  </tbody>
+</table></div>
+<h2>Pipeline - ASCON-128 (A) vs TinyJAMBU-128 (B), uji Mann-Whitney TIDAK berpasangan</h2><div class='tw'><table class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th>metric</th>
+      <th>mean_A</th>
+      <th>mean_B</th>
+      <th>ratio_B_over_A</th>
+      <th>pct_diff_B_vs_A</th>
+      <th>p_mwu</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>t_sensor_us</td>
+      <td>1.261e+04</td>
+      <td>1.261e+04</td>
+      <td>1</td>
+      <td>0</td>
+      <td>1</td>
+    </tr>
+    <tr>
+      <td>t_format_us</td>
+      <td>218.8</td>
+      <td>218.8</td>
+      <td>1</td>
+      <td>0</td>
+      <td>1</td>
+    </tr>
+    <tr>
+      <td>t_enc_us</td>
+      <td>158.5</td>
+      <td>127.9</td>
+      <td>0.8067</td>
+      <td>-19.33</td>
+      <td>0</td>
+    </tr>
+    <tr>
+      <td>t_tx_us</td>
+      <td>2.16e+04</td>
+      <td>1.972e+04</td>
+      <td>0.913</td>
+      <td>-8.696</td>
+      <td>8.803e-149</td>
+    </tr>
+    <tr>
+      <td>payload_B</td>
+      <td>61.38</td>
+      <td>61.38</td>
+      <td>1</td>
+      <td>0</td>
+      <td>1</td>
+    </tr>
+    <tr>
+      <td>packet_B</td>
+      <td>93.39</td>
+      <td>81.39</td>
+      <td>0.8715</td>
+      <td>-12.85</td>
+      <td>0</td>
+    </tr>
+  </tbody>
+</table></div>
+<h2>Grafik</h2>
+<figure><img src='figures/fig_pipeline_stages.png' alt='fig_pipeline_stages.png'><figcaption>Tahap sensor jauh lebih lama daripada enkripsi; jangan mencampur waktu sensor/transmisi dengan waktu kripto murni.</figcaption></figure>
+<h2>Cara membaca</h2><ul><li>selisih % (B vs A) = (rata-rata B − rata-rata A) / rata-rata A × 100; A = ASCON-128, B = TinyJAMBU-128.</li><li>p_mwu = p-value uji Mann-Whitney U dua sisi; p &lt; 0,05 berarti distribusi berbeda secara statistik, bukan berarti selisihnya penting secara praktis.</li><li>Kecepatan dan keamanan adalah dua dimensi terpisah: algoritma yang lebih cepat di Python PC tidak otomatis lebih aman, dan tidak otomatis lebih cepat di ESP32.</li></ul></main></html>
