@@ -25,6 +25,7 @@ static inline uint64_t stub_now_ns() {
 }
 
 static inline void delay(uint32_t ms) { usleep(ms * 1000u); }
+static inline void yield() {}
 #define INPUT 0x01
 #define INPUT_PULLDOWN 0x09
 static inline void pinMode(int, int) {}
@@ -69,6 +70,7 @@ public:
     int read() { fill(); return head_ < tail_ ? buf_[head_++] : -1; }
     bool host_eof() const { return eof_ && head_ >= tail_; }
     void flush() { fflush(stdout); }
+    size_t write(const uint8_t *b, size_t n) { return fwrite(b, 1, n, stdout); }
     size_t print(const char *s) { return fputs(s, stdout) >= 0 ? strlen(s) : 0; }
     size_t print(char c) { return putchar(c) != EOF ? 1 : 0; }
     size_t println(const char *s) { size_t n = print(s); putchar('\n'); return n + 1; }

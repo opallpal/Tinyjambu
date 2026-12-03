@@ -1,2 +1,3 @@
 -r ../requirements.txt
 pyserial
+paho-mqtt>=2.0

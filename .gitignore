@@ -5,3 +5,4 @@ esp32/host_test/fw_host
 esp32/host_test/xcheck
 esp32/host_test/*.o
 esp32/firmware/.pio/
+esp32/firmware/src/secrets.h

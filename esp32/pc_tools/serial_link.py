@@ -2,15 +2,20 @@
 
 --port bisa berupa:
     COM5 | /dev/ttyUSB0 | /dev/ttyACM0 | /dev/cu.usbserial-xxxx    -> port serial nyata (butuh pyserial)
+    mqtt:<host>:<port>[:<device>]                                  -> kanal MQTT lewat broker (mis. mqtt:127.0.0.1:18830:S3-N01);
+                                                                      topik lwc/<device>/up (dari ESP32) dan lwc/<device>/down
     exec:<perintah>                                                -> menjalankan program lokal dan memakai
                                                                       stdin/stdout-nya (untuk uji firmware di PC
                                                                       lewat esp32/host_test/fw_host)
 Hanya SATU program yang boleh membuka port serial pada satu waktu: tutup Serial Monitor PlatformIO dulu.
 """
+import os
 import queue
 import shlex
+import socket
 import subprocess
 import threading
+import time
 
 
 class LinkError(RuntimeError):
@@ -23,6 +28,10 @@ class Link:
         self._stop = False
         self.proc = None
         self.ser = None
+        self.mq = None
+        if port.startswith("mqtt:"):
+            self._open_mqtt(port)
+            return
         if port.startswith("exec:"):
             self.proc = subprocess.Popen(shlex.split(port[5:]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          bufsize=0)
@@ -41,6 +50,50 @@ class Link:
             target = self._read_serial
         self.t = threading.Thread(target=target, daemon=True)
         self.t.start()
+
+    # --- MQTT -----------------------------------------------------------------------
+    def _open_mqtt(self, spec: str):
+        try:
+            import paho.mqtt.client as mqtt
+        except ImportError as e:
+            raise LinkError("paho-mqtt belum terpasang. Jalankan: pip install paho-mqtt") from e
+        parts = spec.split(":")
+        if len(parts) < 3:
+            raise LinkError("Format --port MQTT: mqtt:<host>:<port>[:<device>]  contoh: mqtt:127.0.0.1:18830:S3-N01")
+        host, port = parts[1], int(parts[2])
+        device = parts[3] if len(parts) > 3 else "S3-N01"
+        self.up, self.down = f"lwc/{device}/up", f"lwc/{device}/down"
+        self._mqbuf = b""
+        ready = threading.Event()
+        cli = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"lwc-logger-{os.getpid()}")
+
+        def on_connect(c, _u, _f, rc, _p=None):
+            if getattr(rc, "is_failure", rc != 0):
+                return
+            try:                            # tanpa Nagle: ACK kecil tidak boleh tertahan ~40 ms (akan masuk ke RTT)
+                c.socket().setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except Exception:  # noqa: BLE001
+                pass
+            c.subscribe(self.up, qos=1)     # subscribe ulang otomatis bila sambungan putus lalu pulih
+            ready.set()
+
+        def on_message(_c, _u, msg):
+            self._mqbuf += msg.payload      # aliran byte: satu baris boleh terbelah di dua pesan
+            while b"\n" in self._mqbuf:
+                line, self._mqbuf = self._mqbuf.split(b"\n", 1)
+                self.q.put(line.decode("utf-8", "replace").strip("\r"))
+
+        cli.on_connect, cli.on_message = on_connect, on_message
+        try:
+            cli.connect(host, port, keepalive=30)
+        except Exception as e:  # noqa: BLE001
+            raise LinkError(f"Tidak bisa terhubung ke broker {host}:{port}: {e}\n"
+                            "Pastikan Mosquitto berjalan di laptop dan port/firewall benar.") from e
+        cli.loop_start()
+        if not ready.wait(10):
+            cli.loop_stop()
+            raise LinkError(f"Broker {host}:{port} tidak menjawab dalam 10 detik.")
+        self.mq = cli
 
     # --- pembaca di thread terpisah -------------------------------------------------
     def _read_serial(self):
@@ -66,7 +119,9 @@ class Link:
     # --- API ------------------------------------------------------------------------
     def write_line(self, line: str):
         data = (line + "\n").encode()
-        if self.ser:
+        if self.mq:
+            self.mq.publish(self.down, data, qos=1)
+        elif self.ser:
             self.ser.write(data)
             self.ser.flush()
         else:
@@ -116,9 +171,29 @@ class Link:
                 return True
         return False
 
+    def handshake(self, boot_wait: float):
+        """Sapa firmware dengan HELLO dan baca kanal yang dipakainya: 'UART' atau 'MQTT'; None bila tidak menjawab
+        (firmware lama). Serial: papan reset saat port dibuka, jadi tunggu #READY dulu. MQTT: papan tidak direset."""
+        if not self.mq:
+            self.wait_ready(boot_wait)
+        end = time.time() + (max(boot_wait, 30.0) if self.mq else boot_wait + 10.0)
+        next_send = 0.0
+        while time.time() < end:
+            if time.time() >= next_send:
+                self.write_line("HELLO")
+                next_send = time.time() + 2.0
+            ln = self.read_line(0.2)
+            if ln and ln.startswith("#HELLO"):
+                self.drain(0.3)
+                return "MQTT" if "mode=MQTT" in ln else "UART"
+        return None
+
     def close(self):
         self._stop = True
         try:
+            if self.mq:
+                self.mq.loop_stop()
+                self.mq.disconnect()
             if self.ser:
                 self.ser.close()
             if self.proc:

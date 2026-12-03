@@ -6,6 +6,8 @@ Masukan (dari esp32/pc_tools/esp32_logger.py):
     crypto_only_results.csv   siklus MENTAH per operasi (trial, algoritma, payload, op, enc_cycles, dec_cycles)
     run_metadata.json         C0 (median pengukuran kosong) dan frekuensi CPU terukur
     pipeline_results.csv      (opsional) waktu tiap tahap PIPE
+    channel_results_uart.csv  (opsional) uji kanal CHAN: siklus enkripsi mentah + RTT kirim->ACK per paket
+    channel_results_mqtt.csv  (opsional) idem, kanal MQTT; metadatanya run_metadata_mqtt.json
     memori_per_algoritma.csv  (opsional) stack/heap per algoritma
 Keluaran: <results>/analisis/*.csv, *.png, ringkasan.md
 
@@ -105,6 +107,22 @@ def per_trial(d):
              .median().rename("median_us").reset_index())
 
 
+def pair_stats(a, b):
+    """Uji berpasangan ASCON (a) vs TinyJAMBU (b) pada median tiap percobaan: Shapiro-Wilk atas selisih, lalu uji-t
+    berpasangan (normal) atau Wilcoxon signed-rank; R, perubahan %, median selisih + CI95 bootstrap."""
+    diff = b - a
+    sw_p = stats.shapiro(diff).pvalue if np.ptp(diff) > 0 else 0.0
+    if sw_p >= ALPHA:
+        uji, p = "t berpasangan", stats.ttest_rel(b, a).pvalue
+    else:
+        uji, p = "Wilcoxon signed-rank", stats.wilcoxon(b, a).pvalue
+    lo, hi = boot_ci_median(diff)
+    R = b.mean() / a.mean()                                                              # rumus (5)
+    return dict(R=R, perubahan_pct=(R - 1) * 100,                                        # rumus (6)
+                median_selisih_us=np.median(diff), ci95_bawah_us=lo, ci95_atas_us=hi,
+                shapiro_p=sw_p, uji=uji, p=p)
+
+
 def paired_tests(pt):
     rows = []
     for ptype in PTYPES:
@@ -114,19 +132,9 @@ def paired_tests(pt):
             if A not in g or B not in g or len(g) < 3:
                 continue
             a, b = g[A].to_numpy(), g[B].to_numpy()
-            diff = b - a
-            sw_p = stats.shapiro(diff).pvalue if np.ptp(diff) > 0 else 0.0
-            if sw_p >= ALPHA:
-                uji, p = "t berpasangan", stats.ttest_rel(b, a).pvalue
-            else:
-                uji, p = "Wilcoxon signed-rank", stats.wilcoxon(b, a).pvalue
-            lo, hi = boot_ci_median(diff)
-            R = b.mean() / a.mean()                                                          # rumus (5)
+            st = pair_stats(a, b)
             rows.append(dict(payload=ptype, operasi=OPS[op], n_pasang=len(g),
-                             t_rata2_median_ASCON_us=a.mean(), t_rata2_median_TinyJAMBU_us=b.mean(),
-                             R=R, perubahan_pct=(R - 1) * 100,                                # rumus (6)
-                             median_selisih_us=np.median(diff), ci95_bawah_us=lo, ci95_atas_us=hi,
-                             shapiro_p=sw_p, uji=uji, p=p))
+                             t_rata2_median_ASCON_us=a.mean(), t_rata2_median_TinyJAMBU_us=b.mean(), **st))
     res = pd.DataFrame(rows)
     if len(res):
         res["p_holm"] = holm(res["p"])
@@ -201,13 +209,8 @@ def fig_per_trial(pt, out, tag=""):
     plt.close(fig)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--results", required=True)
-    args = ap.parse_args()
-    out = os.path.join(args.results, "analisis")
-    os.makedirs(out, exist_ok=True)
-
+def analisis_bench(results, out):
+    args = argparse.Namespace(results=results)
     d, meta, c0, mhz = load(args.results)
     desc = descriptive(d)
     pt = per_trial(d)
@@ -273,6 +276,136 @@ def main():
     print(f"Selesai -> {out}")
     print(tests[["payload", "operasi", "R", "perubahan_pct", "uji", "p_holm"]].round(4).to_string(index=False)
           if len(tests) else "")
+
+
+# ------------------------------------------------------------------ uji kanal (CHAN)
+CH_META = {"uart": "run_metadata.json", "mqtt": "run_metadata_mqtt.json"}
+
+
+def load_channel(results, tag):
+    f = os.path.join(results, f"channel_results_{tag}.csv")
+    if not os.path.isfile(f):
+        return None
+    meta = json.load(open(os.path.join(results, CH_META[tag]), encoding="utf-8"))
+    cm = (meta.get("uji_kanal") or {}).get("meta", {})
+    c0, mhz = float(cm.get("c0_median_cycles", 0)), float(cm.get("cpu_mhz_measured", 240))
+    df = pd.read_csv(f)
+    df["enc_us"] = (df["enc_cycles"] - c0) / mhz                 # rumus (2): enkripsi murni
+    df["kanal"] = tag.upper()
+    return df, meta, c0, mhz
+
+
+def channel_analysis(results, out):
+    parts, frames, metas = [], [], {}
+    for tag in CH_META:
+        got = load_channel(results, tag)
+        if got:
+            frames.append(got[0])
+            metas[tag] = got[1]
+    if not frames:
+        return
+    allc = pd.concat(frames, ignore_index=True)
+    ok = allc[allc["status"] == 0]
+    gk = ["kanal", "algorithm", "payload_type", "payload_size"]
+    rows = []
+    for key, g in allc.groupby(gk, sort=False):
+        o = ok[(ok.kanal == key[0]) & (ok.algorithm == key[1]) & (ok.payload_type == key[2])]
+        r = o["rtt_us"]
+        par = PARAM[key[1]]
+        rows.append(dict(kanal=key[0], algoritma=key[1], payload=key[2], ukuran_B=key[3], N=len(g),
+                         timeout=int((g.status == 1).sum()), tautan_putus=int((g.status == 2).sum()),
+                         paket_B=par["nonce"] + key[3] + par["tag"], paket_hex_char=2 * (par["nonce"] + key[3] + par["tag"]),
+                         rtt_median_us=r.median(), rtt_rata2_us=r.mean(), rtt_sd_us=r.std(ddof=1), rtt_min_us=r.min(),
+                         rtt_maks_us=r.max(), enc_median_us=o["enc_us"].median()))
+    desc = pd.DataFrame(rows)
+    desc.to_csv(os.path.join(out, "tabel_kanal_deskriptif.csv"), index=False)
+    pt = (ok.groupby(gk + ["trial"]).agg(rtt_median_us=("rtt_us", "median"), enc_median_us=("enc_us", "median"))
+            .reset_index())
+    pt.to_csv(os.path.join(out, "tabel_kanal_median_per_percobaan.csv"), index=False)
+
+    trows = []
+    for (kn, ptype), g in pt.groupby(["kanal", "payload_type"]):
+        w = g.pivot(index="trial", columns="algorithm", values="rtt_median_us").dropna()
+        if A in w and B in w and len(w) >= 3:
+            a, b = w[A].to_numpy(), w[B].to_numpy()
+            trows.append(dict(kanal=kn, payload=ptype, n_pasang=len(w), rtt_rata2_median_ASCON_us=a.mean(),
+                              rtt_rata2_median_TinyJAMBU_us=b.mean(), **pair_stats(a, b)))
+    tests = pd.DataFrame(trows)
+    if len(tests):
+        tests["p_holm"] = holm(tests["p"])
+        tests["signifikan_holm_0_05"] = tests["p_holm"] < ALPHA
+    tests.to_csv(os.path.join(out, "tabel_kanal_uji_berpasangan.csv"), index=False)
+
+    stub = any(m.get("jenis_data") != "esp32" for m in metas.values())
+    tag = "  [DATA STUB PC, BUKAN ESP32]" if stub else ""
+    kanals = sorted(allc.kanal.unique())
+    fig, axs = plt.subplots(1, len(kanals), figsize=(5.2 * len(kanals), 3.8), squeeze=False)
+    for ax, kn in zip(axs[0], kanals):
+        for alg in (A, B):
+            g = pt[(pt.kanal == kn) & (pt.algorithm == alg) & pt.payload_type.str.startswith("SYN")]
+            m = g.groupby("payload_size")["rtt_median_us"].agg(["mean", "std"]).reset_index()
+            ax.errorbar(m["payload_size"], m["mean"] / 1000, yerr=m["std"] / 1000, color=COLOR[alg], marker=MARK[alg],
+                        capsize=3, label=alg)
+        ax.set_xscale("log", base=2)
+        ax.set_xticks([16, 64, 256])
+        ax.set_xticklabels(["16", "64", "256"])
+        ax.set_xlabel("Ukuran payload (byte)")
+        ax.set_ylabel("RTT kirim-ACK (ms)")
+        ax.set_title(f"Kanal {kn}{tag}", fontsize=9)
+        ax.grid(alpha=0.3)
+        ax.legend()
+    fig.suptitle("RTT (rata-rata median per percobaan ± SD antar-percobaan), payload sintetis", fontsize=9)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "fig_kanal_rtt_vs_payload.png"), dpi=200)
+    plt.close(fig)
+
+    ver = []
+    for tag_, m in metas.items():
+        v = os.path.join(results, f"channel_verifikasi_{tag_}.csv")
+        if os.path.isfile(v):
+            x = pd.read_csv(v)
+            ver.append(f"- {tag_.upper()}: {int(x.iloc[:, 2].sum() - x.iloc[:, 3].sum())}/{int(x.iloc[:, 2].sum())} paket "
+                       f"terdekripsi dan plaintext sesuai di PC")
+        uk = m.get("uji_kanal") or {}
+        if uk.get("blok_tidak_lengkap") or uk.get("mqtt_tx_drop"):
+            ver.append(f"- **PERINGATAN {tag_.upper()}**: {len(uk.get('blok_tidak_lengkap', []))} blok tidak lengkap, "
+                       f"mqtt_tx_drop={uk.get('mqtt_tx_drop')}")
+    md = [
+        "# Ringkasan uji kanal (CHAN): enkripsi + kirim + ACK",
+        "",
+        "RTT = dari mulai kirim sampai ACK dari laptop terbaca, diukur jam ESP32; tidak termasuk enkripsi dan konversi hex. "
+        "Selisih RTT antar-algoritma sebagian berasal dari ukuran paket (kolom paket_B), bukan hanya algoritma. "
+        "Statistik RTT memakai paket berstatus ok; timeout dan tautan putus dihitung terpisah.",
+        "",
+        *(["**PERINGATAN: data dari firmware di PC (stub), BUKAN ESP32.**", ""] if stub else []),
+        "## Verifikasi dekripsi di PC", "", *ver, "",
+        "## Statistik per kombinasi", "", desc.round(2).to_markdown(index=False), "",
+        "## Uji beda berpasangan RTT (median tiap percobaan, koreksi Holm)", "",
+        tests.round(4).to_markdown(index=False) if len(tests) else "(butuh >= 3 percobaan dan kedua algoritma)", "",
+        "Catatan: bandingkan UART dan MQTT secara deskriptif (kondisi WiFi tidak dikendalikan). Waktu enkripsi pada "
+        "kanal MQTT diukur dengan radio WiFi aktif; jangan dicampur dengan data BENCH (WiFi mati).",
+    ]
+    with open(os.path.join(out, "ringkasan_kanal.md"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(md) + "\n")
+    print(f"Uji kanal -> {os.path.join(out, 'ringkasan_kanal.md')}")
+    if len(tests):
+        print(tests[["kanal", "payload", "R", "perubahan_pct", "uji", "p_holm"]].round(4).to_string(index=False))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--results", required=True)
+    args = ap.parse_args()
+    out = os.path.join(args.results, "analisis")
+    os.makedirs(out, exist_ok=True)
+    bench = os.path.isfile(os.path.join(args.results, "crypto_only_results.csv"))
+    chan = any(os.path.isfile(os.path.join(args.results, f"channel_results_{t}.csv")) for t in CH_META)
+    if not bench and not chan:
+        raise SystemExit("Tidak ada crypto_only_results.csv maupun channel_results_*.csv di folder itu.")
+    if bench:
+        analisis_bench(args.results, out)
+    if chan:
+        channel_analysis(args.results, out)
 
 
 if __name__ == "__main__":

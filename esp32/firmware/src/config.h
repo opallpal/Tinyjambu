@@ -65,4 +65,14 @@
 
 #define LINE_BUF 1400              /* panjang maksimum satu baris perintah */
 
+/* ---- Uji kanal (perintah CHAN): enkripsi + kirim + tunggu ACK dari laptop; waktu putar-balik (RTT) diukur jam ESP32 ----
+ * Payload, jumlah percobaan, operasi, pemanasan, dan urutan algoritma sama dengan BENCH. Kanal: UART atau MQTT.
+ * Pada MQTT, topik: lwc/<DEVICE_ID>/up (ESP32 -> laptop) dan lwc/<DEVICE_ID>/down (laptop -> ESP32), QoS 1. */
+#ifndef LINK_MQTT
+#define LINK_MQTT 0                /* 1 = ikutkan WiFi + MQTT (env "both"); 0 = UART saja */
+#endif
+#define HELLO_WAIT_MS 8000         /* saat boot: tunggu laptop menyapa lewat serial; tidak ada = mode MQTT */
+#define CHAN_ACK_TIMEOUT_UART_US 2000000
+#define CHAN_ACK_TIMEOUT_MQTT_US 5000000
+
 #endif /* CONFIG_H */

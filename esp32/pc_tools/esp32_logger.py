@@ -7,14 +7,23 @@ Alur (semua langkah dicatat; tidak ada angka yang dikarang):
                                                    bme_records.csv           (100 payload BME280 yang dipakai BENCH)
     4. PIPE [n] [interval]                      -> pipeline_results.csv      (sensor -> payload -> enkripsi -> transmisi)
        Tiap paket terenkripsi yang diterima DIDEKRIPSI ULANG di PC (crypto_utils.py) sebagai uji ujung-ke-ujung.
-    5. MEM                                      -> memori_perangkat.txt
-    6. run_metadata.json
+    5. CHAN [trials] [ops]                      -> channel_results_<uart|mqtt>.csv (enkripsi murni + RTT kirim->ACK per paket),
+                                                   channel_verifikasi_<kanal>.csv (dekripsi ulang SETIAP paket di PC)
+    6. MEM                                      -> memori_perangkat.txt (hanya kanal UART)
+    7. run_metadata.json  (kanal MQTT: run_metadata_mqtt.json)
+
+Dua kanal, dua kali jalan (papan memilih kanal sendiri saat boot):
+    UART : papan tersambung kabel USB ke laptop           --port COM5
+           -> SELFTEST, BENCH (kripto murni), PIPE, CHAN, MEM
+    MQTT : papan ditenagai charger, WiFi ke broker laptop --port mqtt:127.0.0.1:18830:S3-N01
+           -> SELFTEST, CHAN  (BENCH/PIPE/MEM hanya di UART: WiFi harus mati saat pengukuran kripto murni)
 
 Lalu:  python analisis_proposal.py --results <folder --out>
 
 Contoh:
     python esp32_logger.py --port COM5 --out ../../results_esp32
     python esp32_logger.py --port /dev/ttyUSB0 --trials 31 --ops 1000 --pipe-n 60
+    python esp32_logger.py --port mqtt:127.0.0.1:18830:S3-N01 --out ../../results_proposal   # papan di charger, broker di laptop
     python esp32_logger.py --list-ports
     python esp32_logger.py --port "exec:../host_test/fw_host" --out /tmp/uji      # uji alur di PC (BUKAN data ESP32)
 """
@@ -34,6 +43,7 @@ sys.path.insert(0, HERE)
 
 from crypto_utils import get_cipher  # noqa: E402
 from serial_link import Link, LinkError  # noqa: E402
+from chan_runner import run_chan  # noqa: E402
 
 
 def parse_info(lines):
@@ -68,7 +78,7 @@ def kv_floats(line):
 
 def main():
     ap = argparse.ArgumentParser(description="Logger benchmark ESP32-S3 (ASCON-AEAD128 vs TinyJAMBU-128)")
-    ap.add_argument("--port", help="COM5 | /dev/ttyUSB0 | exec:<perintah>")
+    ap.add_argument("--port", help="COM5 | /dev/ttyUSB0 | mqtt:<host>:<port>[:<device>] | exec:<perintah>")
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--out", default=os.path.join(ROOT, "results_esp32"))
     ap.add_argument("--trials", type=int, default=31, help="jumlah percobaan BENCH (proposal: 31)")
@@ -77,6 +87,7 @@ def main():
     ap.add_argument("--pipe-interval", type=int, default=1000, help="jeda antar siklus PIPE (ms)")
     ap.add_argument("--skip-bench", action="store_true")
     ap.add_argument("--skip-pipe", action="store_true")
+    ap.add_argument("--skip-chan", action="store_true", help="lewati CHAN (uji kanal: kripto + kirim + ACK)")
     ap.add_argument("--ignore-selftest", action="store_true", help="lanjut walau SELFTEST gagal (TIDAK disarankan)")
     ap.add_argument("--boot-wait", type=float, default=5.0, help="detik menunggu #READY setelah port dibuka")
     ap.add_argument("--note", default="", help="catatan bebas (mis. 'env=both, -O2, suhu ruang 27C') disimpan di metadata")
@@ -98,10 +109,16 @@ def main():
     t_start = time.time()
     link = Link(args.port, args.baud)
     try:
-        saw_ready = link.wait_ready(args.boot_wait)
-        print(f"[1/5] port terbuka, banner #READY {'terlihat' if saw_ready else 'TIDAK terlihat (lanjut)'}")
-        link.write_line("")
-        link.drain(0.3)
+        mode = link.handshake(args.boot_wait)
+        channel = mode or "UART"
+        print(f"[1/5] tersambung; kanal firmware: {mode or 'tidak menjawab HELLO (dianggap UART)'}")
+        if args.port.startswith("mqtt:") and mode != "MQTT":
+            raise SystemExit("--port MQTT dipilih, tetapi papan tidak menjawab sebagai mode MQTT. Cek: papan sudah menyala "
+                             "dan tersambung ke WiFi/broker yang sama (lihat INFO), topik/device cocok, tidak ada kabel serial.")
+        if channel == "MQTT":
+            args.skip_bench = args.skip_pipe = True
+            print("      Mode MQTT: BENCH/PIPE/MEM dilewati (kripto murni hanya di mode UART; WiFi harus mati).")
+        trials, ops = max(1, args.trials), max(1, min(args.ops, 1000))
 
         info_lines = link.command("INFO", lambda l: l.strip() == "#INFO END", 10)
         info, algos, info_raw = parse_info(info_lines)
@@ -128,7 +145,6 @@ def main():
         # ---- BENCH (ditulis ke CSV baris demi baris; nilai = siklus MENTAH, C0 dikurangkan saat analisis)
         bench_meta, bench_fail, n_rows, bad_rows = {}, None, 0, 0
         if not args.skip_bench:
-            trials, ops = max(1, args.trials), max(1, min(args.ops, 1000))
             n_blocks = trials * 4 * len(algos)
             print(f"[3/5] BENCH {trials} percobaan x {ops} operasi x 4 payload x {len(algos)} algoritma "
                   f"({n_blocks} blok). Perkiraan 7-10 menit di 115200 baud.")
@@ -253,18 +269,28 @@ def main():
                   f"{' (DIHENTIKAN MANUAL, data parsial)' if pipe_interrupted else ''}; "
                   f"dekripsi ulang di PC: {pipe_verify['ok']} sesuai, {pipe_verify['fail']} gagal")
 
+        # ---- CHAN (uji kanal): enkripsi diukur murni, lalu kirim + tunggu ACK; RTT dari jam ESP32
+        chan_summary = None
+        if not args.skip_chan:
+            n_pk = trials * 4 * len(algos) * ops
+            print(f"[4b/5] CHAN kanal {channel}: {trials} percobaan x {ops} operasi x 4 payload x {len(algos)} algoritma "
+                  f"= {n_pk} paket (tiap paket menunggu ACK; bisa 1-3 jam). Hasil tersimpan bertahap.")
+            key = bytes.fromhex(info.get("key_demo", "000102030405060708090A0B0C0D0E0F"))
+            chan_summary = run_chan(link, args.out, channel, trials, ops, key, bytes.fromhex(info["ad_hex"]), len(algos))
+
         # ---- MEM
-        mem = link.command("MEM", lambda l: l.strip() == "#MEM END", 30)
-        with open(os.path.join(args.out, "memori_perangkat.txt"), "w", encoding="utf-8") as fh:
-            fh.write("\n".join(mem) + "\n")
-        with open(os.path.join(args.out, "memori_per_algoritma.csv"), "w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            w.writerow(["algorithm", "payload_size", "stack_used_B", "heap_internal_before_B",
-                        "heap_internal_after_B", "heap_internal_min_B", "ok"])
-            for ln in mem:
-                if ln.startswith("M,"):
-                    w.writerow(ln.split(",")[1:])
-        print("[5/5] MEM -> memori_perangkat.txt")
+        if channel != "MQTT":
+            mem = link.command("MEM", lambda l: l.strip() == "#MEM END", 30)
+            with open(os.path.join(args.out, "memori_perangkat.txt"), "w", encoding="utf-8") as fh:
+                fh.write("\n".join(mem) + "\n")
+            with open(os.path.join(args.out, "memori_per_algoritma.csv"), "w", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow(["algorithm", "payload_size", "stack_used_B", "heap_internal_before_B",
+                            "heap_internal_after_B", "heap_internal_min_B", "ok"])
+                for ln in mem:
+                    if ln.startswith("M,"):
+                        w.writerow(ln.split(",")[1:])
+            print("[5/5] MEM -> memori_perangkat.txt")
     except LinkError as e:
         raise SystemExit(f"GALAT KONEKSI: {e}")
     finally:
@@ -281,6 +307,8 @@ def main():
     meta = {
         "program": "esp32_logger.py (ASCON-AEAD128 vs TinyJAMBU-128 di ESP32-S3 + BME280)",
         "jenis_data": kind,
+        "kanal": channel,
+        "uji_kanal": chan_summary,
         "waktu_mulai": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t_start)),
         "durasi_detik": round(time.time() - t_start, 1),
         "argumen": vars(args),
@@ -304,11 +332,20 @@ def main():
             "Tahap sensor dan transmisi (UART, hex 2x ukuran byte) bukan waktu kripto; jangan dicampur.",
             "Flash/RAM statis diambil dari laporan build PlatformIO per environment; stack/heap dari perintah MEM.",
             "Konsumsi energi tidak diukur.",
+            "CHAN: RTT = dari mulai kirim sampai ACK terbaca, jam esp_timer ESP32; tidak termasuk enkripsi dan konversi hex. "
+            "RTT mencakup transmisi, jeda broker (MQTT), dan waktu laptop membaca baris lalu membalas ACK (pengamatan: "
+            "ACK dibalas sebelum dekripsi). Ukuran paket berbeda antar algoritma (nonce/tag), jadi selisih RTT sebagian "
+            "berasal dari jumlah byte, bukan dari algoritma.",
+            "CHAN MQTT: QoS 1 pada publish ESP32 dan laptop; klien arduino-mqtt tidak melakukan retransmisi aplikasi: paket tanpa ACK "
+            "dalam batas waktu dicatat status 1 (timeout). Kondisi WiFi (jarak, kanal, beban jaringan) tidak dikendalikan.",
+            "Pengukuran kripto murni (BENCH) dilakukan dengan WiFi mati (mode UART). Pada CHAN-MQTT waktu enkripsi tetap diukur "
+            "dalam critical section, tetapi radio WiFi aktif; jangan dicampur dengan data BENCH.",
             "Payload BENCH: sintetis (7i+13) mod 256 untuk 16/64/256 B, dan 100 payload BME280 16 B yang direkam "
             "sebelum BENCH (bme_records.csv; SYNTH bila sensor tidak ada).",
         ] + (["DATA INI DARI FIRMWARE YANG BERJALAN DI PC (stub), BUKAN ESP32."] if kind == "host_stub" else []),
     }
-    with open(os.path.join(args.out, "run_metadata.json"), "w", encoding="utf-8") as fh:
+    meta_name = "run_metadata.json" if channel != "MQTT" else "run_metadata_mqtt.json"
+    with open(os.path.join(args.out, meta_name), "w", encoding="utf-8") as fh:
         json.dump(meta, fh, indent=2, ensure_ascii=False, default=str)
     print(f"\nSelesai dalam {meta['durasi_detik']} s. Berikutnya:\n    python kat_serial.py --port {args.port} --out {args.out}"
           f"\n    python analisis_proposal.py --results {args.out}")
