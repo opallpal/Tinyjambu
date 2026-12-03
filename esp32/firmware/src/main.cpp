@@ -911,8 +911,12 @@ static void choose_link() {
                   g_sensor_ok ? "BME280" : "NONE");
         io.flush();
     } else {
+        const int ws = (int)WiFi.status();   /* 3 = WiFi OK (berarti MQTT yang gagal); 1 = SSID tidak ditemukan; 4/6 = gagal terhubung/password */
+        WiFiClient probe;   /* tcp=1: broker terjangkau (masalah di MQTT); tcp=0: tidak terjangkau (firewall/isolasi hotspot/broker mati) */
+        const int tcp = (ws == 3) ? probe.connect(MQTT_HOST, MQTT_PORT, 5000) : -1;
+        probe.stop();
         io.stop();
-        Serial.printf("#MODE UART (WiFi/MQTT gagal tersambung; reset papan untuk mencoba lagi)\n");
+        Serial.printf("#MODE UART (WiFi/MQTT gagal tersambung, wifi_status=%d tcp=%d; reset papan untuk mencoba lagi)\n", ws, tcp);
     }
 }
 #endif

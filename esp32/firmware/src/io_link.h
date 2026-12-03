@@ -12,6 +12,10 @@
 #ifndef IO_LINK_H
 #define IO_LINK_H
 
+#ifndef UP_QOS
+#define UP_QOS 1
+#endif
+
 #include <Arduino.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -189,7 +193,7 @@ private:
 
     void publish_tx() {
         if (!txn_) return;
-        const bool ok = ensure() && mqtt_->publish(up_topic_, tx_, (int)txn_, false, 1);   /* QoS 1 */
+        const bool ok = ensure() && mqtt_->publish(up_topic_, tx_, (int)txn_, false, UP_QOS);   /* QoS 1 (default proposal); -DUP_QOS=0 hanya untuk diagnosis latensi */
         if (!ok) tx_drop++;
         txn_ = 0;
     }
