@@ -100,7 +100,7 @@ class Link:
         buf = b""
         while not self._stop:
             try:
-                chunk = self.ser.read(256)
+                chunk = self.ser.read(self.ser.in_waiting or 1)
             except Exception:  # noqa: BLE001
                 break
             if not chunk:
