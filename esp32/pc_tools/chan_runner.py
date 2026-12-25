@@ -5,7 +5,7 @@ Peran laptop:
      sehingga waktu dekripsi Python tidak masuk ke RTT yang diukur ESP32.
   2. Menyimpan baris "C,..." (siklus enkripsi mentah, RTT us, status) ke channel_results_<kanal>.csv.
   3. Memverifikasi SETIAP paket: didekripsi di thread terpisah dengan crypto_utils.py (referensi Python) dan dibandingkan
-     dengan plaintext yang seharusnya (sintetis (7i+13) mod 256 atau payload BME280 yang direkam). Hasilnya di
+     dengan plaintext yang seharusnya (rangkaian rekaman BME280 yang direkam firmware). Hasilnya di
      channel_verifikasi_<kanal>.csv.
 """
 import csv
@@ -17,8 +17,10 @@ import time
 from crypto_utils import get_cipher
 
 
-def _synth(n):
-    return bytes((7 * i + 13) & 0xFF for i in range(n))
+def _bme_payload(bme, size, op):
+    """Plaintext CHAN = size/16 rekaman BME280 berurutan mulai indeks op (mod 100); sama dengan fill_bme_payload di firmware."""
+    parts = [bme.get((op + k) % 100) for k in range(size // 16)]
+    return None if any(p is None for p in parts) else b"".join(parts)
 
 
 def run_chan(link, out_dir, channel, trials, ops, key, ad, n_algs, idle_timeout=60.0):
@@ -27,7 +29,7 @@ def run_chan(link, out_dir, channel, trials, ops, key, ad, n_algs, idle_timeout=
     res_path = os.path.join(out_dir, f"channel_results_{tag}.csv")
     ver_path = os.path.join(out_dir, f"channel_verifikasi_{tag}.csv")
     bme_path = os.path.join(out_dir, f"bme_records_chan_{tag}.csv")
-    n_blocks = trials * 4 * n_algs
+    n_blocks = trials * 3 * n_algs
 
     res_fh = open(res_path, "w", newline="", encoding="utf-8")
     res_w = csv.writer(res_fh)
@@ -58,7 +60,7 @@ def run_chan(link, out_dir, channel, trials, ops, key, ad, n_algs, idle_timeout=
             for op, hx in pkts:
                 raw = bytes.fromhex(hx)
                 nonce, ct = raw[:ciph.nonce_len], raw[ciph.nonce_len:]
-                expect = _synth(size) if ptype.startswith("SYN") else bme.get(op % 100)
+                expect = _bme_payload(bme, size, op)
                 pt = ciph.decrypt(key, nonce, ct, ad)
                 st[0] += 1
                 if pt is None or expect is None or pt != expect:

@@ -96,6 +96,15 @@ static void led(LedColor c) {
 #endif
 }
 static void led_idle() { led((g_selftest_fail || g_run_fail) ? LED_RED : (g_sensor_ok ? LED_WHITE : LED_AMBER)); }
+/* Pelangi tanpa merah (merah khusus masalah). Dipanggil hanya sesudah RTT dicatat, di luar jendela ukur. */
+static void led_pelangi(uint32_t n) {
+#if STATUS_LED
+    static const uint8_t c[5][3] = {{24,18,0},{0,24,0},{0,24,24},{0,0,24},{20,0,24}};
+    neopixelWrite(PIN_RGB_LED, c[n % 5][0], c[n % 5][1], c[n % 5][2]);
+#else
+    (void)n;
+#endif
+}
 static bool scan_skip(int p) { return STATUS_LED && p == PIN_RGB_LED; }   /* pin lampu jangan disentuh pemindai I2C */
 static uint8_t g_sensor_addr = 0;
 static int g_sensor_chip = -1;
@@ -213,10 +222,17 @@ struct Reading { float t, h, p; const char *src; };
 static Reading read_sensor(uint32_t seq) {
     Reading r;
     if (g_sensor_ok) {
-        g_bme.takeForcedMeasurement();
-        r.t = g_bme.readTemperature();
-        r.p = g_bme.readPressure() / 100.0f;
-        r.h = g_bme.readHumidity();
+        /* Sensor dipakai bersama dua papan di satu jalur I2C: transaksi yang tumpang tindih bisa merusak
+         * bacaan. Bacaan di luar rentang fisik BME280 dibaca ulang (maks 4x, jeda acak 1-7 ms). */
+        for (int tr = 0; tr < 4; tr++) {
+            g_bme.takeForcedMeasurement();
+            r.t = g_bme.readTemperature();
+            r.p = g_bme.readPressure() / 100.0f;
+            r.h = g_bme.readHumidity();
+            if (r.t >= -40.0f && r.t <= 85.0f && r.h >= 0.5f && r.h <= 100.0f &&
+                r.p >= 300.0f && r.p <= 1100.0f) break;
+            delay(1 + (esp_random() % 7));
+        }
         r.src = "BME280";
     } else {                       /* sensor tidak ada: nilai sintetis, DIBERI LABEL SYNTH */
         r.t = 25.0f + 0.01f * (float)(seq % 100);
@@ -556,14 +572,20 @@ static const char *record_bme() {
     return g_sensor_ok ? "BME280" : "SYNTH";
 }
 
+/* Payload n byte (kelipatan 16) = n/16 rekaman BME280 berurutan mulai indeks `start` (mod BME_RECORDS). */
+static void fill_bme_payload(uint8_t *dst, size_t n, unsigned start) {
+    for (size_t off = 0; off < n; off += BME_PAYLOAD_LEN)
+        memcpy(dst + off, g_bme_rec[(start + off / BME_PAYLOAD_LEN) % BME_RECORDS], BME_PAYLOAD_LEN);
+}
+
 /* Satu blok = satu algoritma x satu payload x satu percobaan: pemanasan BENCH_WARMUP (tidak dicatat),
  * lalu `ops` operasi; tiap operasi = enkripsi (diukur) + dekripsi (diukur) + cek plaintext (tidak diukur). */
 static unsigned run_block(const aead_algo_t *al, int ptype, size_t n, int ops, unsigned *warm_fail) {
     unsigned fails = 0;
     uint8_t nonce[16];
-    if (ptype < BENCH_N_SYN) fill_synth(g_pt, n);
+    (void)ptype;
     for (int w = 0; w < BENCH_WARMUP; w++) {
-        if (ptype == BENCH_N_SYN) memcpy(g_pt, g_bme_rec[w % BME_RECORDS], n);
+        fill_bme_payload(g_pt, n, (unsigned)w);
         make_nonce(al, nonce);
         al->encrypt(g_key, nonce, g_ad, g_adlen, g_pt, n, g_ct);
         if (al->decrypt(g_key, nonce, g_ad, g_adlen, g_ct, n + al->tag_len, g_dec) != 0) fails++;
@@ -572,7 +594,7 @@ static unsigned run_block(const aead_algo_t *al, int ptype, size_t n, int ops, u
     *warm_fail = fails;
     fails = 0;
     for (int it = 0; it < ops; it++) {
-        if (ptype == BENCH_N_SYN) memcpy(g_pt, g_bme_rec[it % BME_RECORDS], n);   /* di luar jendela waktu */
+        fill_bme_payload(g_pt, n, (unsigned)it);   /* di luar jendela waktu */
         make_nonce(al, nonce);                                                     /* di luar jendela waktu */
         g_enc_cyc[it] = time_cycles_critical([&] {
             al->encrypt(g_key, nonce, g_ad, g_adlen, g_pt, n, g_ct);
@@ -609,11 +631,10 @@ static void cmd_bench(int trials, int ops) {
     io.printf("#BENCH_COLUMNS B,trial,pos,algorithm,payload_type,payload_B,warmup_fail | R,op,enc_cycles,dec_cycles,dec_ok\n");
     unsigned long total_fail = 0;
     for (int t = 1; t <= trials; t++) {
-        for (int pt = 0; pt <= BENCH_N_SYN; pt++) {
-            const size_t n = (pt < BENCH_N_SYN) ? (size_t)syn[pt] : (size_t)BME_PAYLOAD_LEN;
+        for (int pt = 0; pt < BENCH_N_SYN; pt++) {      /* tiga ukuran payload, semuanya data BME280 */
+            const size_t n = (size_t)syn[pt];
             char ptname[12];
-            if (pt < BENCH_N_SYN) snprintf(ptname, sizeof ptname, "SYN%u", (unsigned)n);
-            else snprintf(ptname, sizeof ptname, "BME%u", (unsigned)n);
+            snprintf(ptname, sizeof ptname, "BME%u", (unsigned)n);
             for (int pos = 0; pos < g_nalgs; pos++) {
                 /* percobaan ganjil: algoritma ke-0 (ASCON) dulu; genap: algoritma ke-1 (TinyJAMBU) dulu */
                 const int a = (g_nalgs == 2 && (t % 2 == 0)) ? 1 - pos : pos;
@@ -725,13 +746,18 @@ static bool wait_ack(uint32_t seq, int64_t deadline_us, int64_t *t_got) {
     return false;
 }
 
+#ifdef DIAG_PUBTIME
+#define ENC_STORE diag_pub
+#else
+#define ENC_STORE cyc
+#endif
 static unsigned chan_block(const aead_algo_t *al, int trial, int ptype, size_t n, const char *ptname, int ops,
                            int64_t timeout_us) {
     uint8_t nonce[16];
     unsigned bad = 0;
-    if (ptype < BENCH_N_SYN) fill_synth(g_pt, n);
+    (void)ptype;
     for (int op = -BENCH_WARMUP; op < ops; op++) {          /* op < 0 = pemanasan, tidak dicatat */
-        if (ptype == BENCH_N_SYN) memcpy(g_pt, g_bme_rec[(op < 0 ? op + BENCH_WARMUP : op) % BME_RECORDS], n);   /* op >= 0: indeks op % 100, sama dgn BENCH */
+        fill_bme_payload(g_pt, n, (unsigned)(op < 0 ? op + BENCH_WARMUP : op));   /* op >= 0: mulai dari indeks op, sama dgn BENCH */
         make_nonce(al, nonce);
         const uint32_t cyc = time_cycles_critical([&] {
             al->encrypt(g_key, nonce, g_ad, g_adlen, g_pt, n, g_ct);
@@ -745,15 +771,22 @@ static unsigned chan_block(const aead_algo_t *al, int trial, int ptype, size_t n
                                  al->name, ptname, (unsigned)n, op, g_hex);
         int st = 0;
         uint32_t rtt = 0;
+        uint32_t diag_pub = 0;
         if (!io.ensure()) st = 2;
         else {
             const int64_t t0 = esp_timer_get_time();
             io.write(g_pktline, (size_t)len);
             io.flush();
+            #ifdef DIAG_PUBTIME
+            diag_pub = (uint32_t)(esp_timer_get_time() - t0);
+#endif
             int64_t t1 = 0;
             if (wait_ack(seq, t0 + timeout_us, &t1)) rtt = (uint32_t)(t1 - t0); else st = 1;
         }
-        if (op >= 0) { g_enc_cyc[op] = cyc; g_rtt_us[op] = rtt; g_chan_st[op] = (uint8_t)st; if (st) bad++; }
+        if (op >= 0) { g_enc_cyc[op] = ENC_STORE; g_rtt_us[op] = rtt; g_chan_st[op] = (uint8_t)st; if (st) bad++; }
+        if (st) g_run_fail = true;
+        if (g_run_fail) led(LED_RED);
+        else if (op % 10 == 0) led_pelangi(seq / 10);
     }
     return bad;
 }
@@ -765,6 +798,7 @@ static void cmd_chan(int trials, int ops) {
     const int syn[BENCH_N_SYN] = BENCH_SYN_SIZES;
     const char *chan = (io.mode == IO_MQTT) ? "MQTT" : "UART";
     const int64_t timeout_us = (io.mode == IO_MQTT) ? CHAN_ACK_TIMEOUT_MQTT_US : CHAN_ACK_TIMEOUT_UART_US;
+    g_run_fail = false;
     led(LED_BLUE);
     const char *bme_src = record_bme();
     bytes2hex(g_ad, g_adlen, g_hex);
@@ -780,11 +814,10 @@ static void cmd_chan(int trials, int ops) {
     io.flush();
     unsigned long total_bad = 0;
     for (int t = 1; t <= trials; t++) {
-        for (int pt = 0; pt <= BENCH_N_SYN; pt++) {
-            const size_t n = (pt < BENCH_N_SYN) ? (size_t)syn[pt] : (size_t)BME_PAYLOAD_LEN;
+        for (int pt = 0; pt < BENCH_N_SYN; pt++) {      /* tiga ukuran payload, semuanya data BME280 */
+            const size_t n = (size_t)syn[pt];
             char ptname[12];
-            if (pt < BENCH_N_SYN) snprintf(ptname, sizeof ptname, "SYN%u", (unsigned)n);
-            else snprintf(ptname, sizeof ptname, "BME%u", (unsigned)n);
+            snprintf(ptname, sizeof ptname, "BME%u", (unsigned)n);
             for (int pos = 0; pos < g_nalgs; pos++) {
                 const int a = (g_nalgs == 2 && (t % 2 == 0)) ? 1 - pos : pos;   /* urutan bergantian, sama dengan BENCH */
                 const aead_algo_t *al = g_algs[a];
@@ -916,6 +949,7 @@ static void choose_link() {
         const int tcp = (ws == 3) ? probe.connect(MQTT_HOST, MQTT_PORT, 5000) : -1;
         probe.stop();
         io.stop();
+        led(LED_RED);
         Serial.printf("#MODE UART (WiFi/MQTT gagal tersambung, wifi_status=%d tcp=%d; reset papan untuk mencoba lagi)\n", ws, tcp);
     }
 }

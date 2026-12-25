@@ -74,7 +74,7 @@ class Link:
                 c.socket().setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except Exception:  # noqa: BLE001
                 pass
-            c.subscribe(self.up, qos=1)     # subscribe ulang otomatis bila sambungan putus lalu pulih
+            c.subscribe(self.up, qos=int(os.environ.get("LWC_SUB_QOS", "1")))     # subscribe ulang otomatis bila sambungan putus lalu pulih
             ready.set()
 
         def on_message(_c, _u, msg):

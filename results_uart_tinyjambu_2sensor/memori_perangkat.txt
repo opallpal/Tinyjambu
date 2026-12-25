@@ -1,0 +1,8 @@
+#MEM heap_total=373980 heap_free=346708 heap_min_free=341560 heap_largest_block=311284
+#MEM loop_stack_free_min_bytes=5008
+#MEM sketch_size=311184 sketch_free=3342336 flash_size=16777216
+#MEM_COLUMNS M,algorithm,payload_B,stack_used_B,heap_internal_before_B,heap_internal_after_B,heap_internal_min_B,ok
+M,TinyJAMBU-128,16,0,346364,346364,337768,1
+M,TinyJAMBU-128,64,196,346364,346364,337768,1
+M,TinyJAMBU-128,256,356,346364,346364,337768,1
+#MEM END

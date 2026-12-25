@@ -1,0 +1,8 @@
+#MEM heap_total=374028 heap_free=347040 heap_min_free=341892 heap_largest_block=311284
+#MEM loop_stack_free_min_bytes=5004
+#MEM sketch_size=313264 sketch_free=3342336 flash_size=16777216
+#MEM_COLUMNS M,algorithm,payload_B,stack_used_B,heap_internal_before_B,heap_internal_after_B,heap_internal_min_B,ok
+M,ASCON-AEAD128,16,208,346696,346696,338100,1
+M,ASCON-AEAD128,64,208,346696,346696,338100,1
+M,ASCON-AEAD128,256,208,346696,346696,338100,1
+#MEM END

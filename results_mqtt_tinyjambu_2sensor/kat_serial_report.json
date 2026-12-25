@@ -1,0 +1,10 @@
+{
+  "TinyJAMBU-128": {
+    "lolos": true,
+    "vektor": 1089,
+    "gagal": 0,
+    "berkas": "TinyJAMBU-128_v2_rweather-lwc-finalists.txt",
+    "gagal_pertama": [],
+    "parsial": false
+  }
+}

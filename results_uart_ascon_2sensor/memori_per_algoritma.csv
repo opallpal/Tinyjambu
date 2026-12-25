@@ -1,0 +1,4 @@
+algorithm,payload_size,stack_used_B,heap_internal_before_B,heap_internal_after_B,heap_internal_min_B,ok
+ASCON-AEAD128,16,208,346696,346696,338100,1
+ASCON-AEAD128,64,208,346696,346696,338100,1
+ASCON-AEAD128,256,208,346696,346696,338100,1

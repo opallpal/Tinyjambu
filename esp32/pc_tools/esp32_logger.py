@@ -145,8 +145,8 @@ def main():
         # ---- BENCH (ditulis ke CSV baris demi baris; nilai = siklus MENTAH, C0 dikurangkan saat analisis)
         bench_meta, bench_fail, n_rows, bad_rows = {}, None, 0, 0
         if not args.skip_bench:
-            n_blocks = trials * 4 * len(algos)
-            print(f"[3/5] BENCH {trials} percobaan x {ops} operasi x 4 payload x {len(algos)} algoritma "
+            n_blocks = trials * 3 * len(algos)
+            print(f"[3/5] BENCH {trials} percobaan x {ops} operasi x 3 payload x {len(algos)} algoritma "
                   f"({n_blocks} blok). Perkiraan 7-10 menit di 115200 baud.")
             fields = ["trial", "block_pos", "algorithm", "payload_type", "payload_size", "op",
                       "enc_cycles", "dec_cycles", "dec_ok"]
@@ -272,8 +272,8 @@ def main():
         # ---- CHAN (uji kanal): enkripsi diukur murni, lalu kirim + tunggu ACK; RTT dari jam ESP32
         chan_summary = None
         if not args.skip_chan:
-            n_pk = trials * 4 * len(algos) * ops
-            print(f"[4b/5] CHAN kanal {channel}: {trials} percobaan x {ops} operasi x 4 payload x {len(algos)} algoritma "
+            n_pk = trials * 3 * len(algos) * ops
+            print(f"[4b/5] CHAN kanal {channel}: {trials} percobaan x {ops} operasi x 3 payload x {len(algos)} algoritma "
                   f"= {n_pk} paket (tiap paket menunggu ACK; bisa 1-3 jam). Hasil tersimpan bertahap.")
             key = bytes.fromhex(info.get("key_demo", "000102030405060708090A0B0C0D0E0F"))
             chan_summary = run_chan(link, args.out, channel, trials, ops, key, bytes.fromhex(info["ad_hex"]), len(algos))
@@ -340,8 +340,8 @@ def main():
             "dalam batas waktu dicatat status 1 (timeout). Kondisi WiFi (jarak, kanal, beban jaringan) tidak dikendalikan.",
             "Pengukuran kripto murni (BENCH) dilakukan dengan WiFi mati (mode UART). Pada CHAN-MQTT waktu enkripsi tetap diukur "
             "dalam critical section, tetapi radio WiFi aktif; jangan dicampur dengan data BENCH.",
-            "Payload BENCH: sintetis (7i+13) mod 256 untuk 16/64/256 B, dan 100 payload BME280 16 B yang direkam "
-            "sebelum BENCH (bme_records.csv; SYNTH bila sensor tidak ada).",
+            "Payload BENCH dan CHAN: data BME280 asli; 16/64/256 B = 1/4/16 rekaman 16 B berurutan dari 100 rekaman "
+            "yang diambil sebelum pengujian (bme_records*.csv; SYNTH bila sensor tidak ada).",
         ] + (["DATA INI DARI FIRMWARE YANG BERJALAN DI PC (stub), BUKAN ESP32."] if kind == "host_stub" else []),
     }
     meta_name = "run_metadata.json" if channel != "MQTT" else "run_metadata_mqtt.json"

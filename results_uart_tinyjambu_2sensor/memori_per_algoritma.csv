@@ -1,0 +1,4 @@
+algorithm,payload_size,stack_used_B,heap_internal_before_B,heap_internal_after_B,heap_internal_min_B,ok
+TinyJAMBU-128,16,0,346364,346364,337768,1
+TinyJAMBU-128,64,196,346364,346364,337768,1
+TinyJAMBU-128,256,356,346364,346364,337768,1

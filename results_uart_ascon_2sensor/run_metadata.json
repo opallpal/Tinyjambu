@@ -1,0 +1,186 @@
+{
+  "program": "esp32_logger.py (ASCON-AEAD128 vs TinyJAMBU-128 di ESP32-S3 + BME280)",
+  "jenis_data": "esp32",
+  "kanal": "UART",
+  "uji_kanal": {
+    "channel": "UART",
+    "meta": {
+      "channel": "UART",
+      "trials": "31",
+      "ops": "1000",
+      "warmup": "100",
+      "algorithms": "1",
+      "bme_src": "BME280",
+      "core": "1",
+      "ad_hex": "53332D4E30310100",
+      "ack_timeout_ms": "2000",
+      "c0_median_cycles": "1",
+      "cpu_mhz_measured": "240.00",
+      "": ""
+    },
+    "baris_hasil": 93000,
+    "status": {
+      "ok": 93000,
+      "timeout": 0,
+      "tautan_putus": 0
+    },
+    "firmware_failures": 0,
+    "mqtt_tx_drop": 0,
+    "blok_tidak_lengkap": [],
+    "pc_diperiksa": 93000,
+    "pc_gagal": 0,
+    "contoh_gagal_pc": [],
+    "berkas": [
+      "channel_results_uart.csv",
+      "channel_verifikasi_uart.csv",
+      "bme_records_chan_uart.csv"
+    ]
+  },
+  "waktu_mulai": "2026-12-24 10:06:39",
+  "durasi_detik": 3506.9,
+  "argumen": {
+    "port": "COM15",
+    "baud": 115200,
+    "out": "results_uart_ascon_2sensor",
+    "trials": 31,
+    "ops": 1000,
+    "pipe_n": 30,
+    "pipe_interval": 1000,
+    "skip_bench": false,
+    "skip_pipe": false,
+    "skip_chan": false,
+    "ignore_selftest": false,
+    "boot_wait": 5.0,
+    "note": "papan_A_ASCON_sensor_sendiri_bersamaan",
+    "list_ports": false
+  },
+  "sistem_pc": {
+    "python": "3.11.5 (tags/v3.11.5:cce6ba9, Aug 24 2023, 14:38:34) [MSC v.1936 64 bit (AMD64)]",
+    "platform": "Windows-10-10.0.26300-SP0"
+  },
+  "perangkat": {
+    "fw_version": "2.0.0",
+    "device_id": "S3-N01",
+    "platform": "ESP32",
+    "chip_model": "ESP32-S3",
+    "chip_revision": "0",
+    "chip_cores": "2",
+    "cpu_mhz_nominal": "240",
+    "cpu_mhz_measured": "240.00",
+    "sdk_version": "v4.4.7-dirty",
+    "compiler": "8.4.0",
+    "optimize": "size(-Os)",
+    "timer": "ESP.getCycleCount in critical section (per operasi)",
+    "c0_median_cycles": "1",
+    "c0_min_cycles": "1 c0_max_cycles=1 c0_samples=10000",
+    "core": "1",
+    "ad_hex": "53332D4E30310100",
+    "key_demo": "000102030405060708090A0B0C0D0E0F",
+    "nonce": "counter64_le",
+    "bench_trials": "31 bench_ops=1000 bench_warmup=100",
+    "uart_baud": "115200",
+    "mode": "UART link_mqtt_compiled=0",
+    "chan_ack_timeout_ms uart": "2000 mqtt=5000",
+    "i2c_sda": "6 i2c_scl=7 i2c_hz=100000",
+    "status_led": "1 pin=48 level=24",
+    "sensor_probe tries": "1 err_0x76=0 err_0x77=-1 (0=ok 2/3=tidak menjawab 5=timeout 100=baca gagal)",
+    "sensor": "BME280 addr=0x76 chip_id=0x60"
+  },
+  "perangkat_info_mentah": [
+    "fw_version=2.0.0",
+    "device_id=S3-N01",
+    "platform=ESP32",
+    "chip_model=ESP32-S3",
+    "chip_revision=0",
+    "chip_cores=2",
+    "cpu_mhz_nominal=240",
+    "cpu_mhz_measured=240.00",
+    "sdk_version=v4.4.7-dirty",
+    "compiler=8.4.0",
+    "optimize=size(-Os)",
+    "timer=ESP.getCycleCount in critical section (per operasi)",
+    "c0_median_cycles=1",
+    "c0_min_cycles=1 c0_max_cycles=1 c0_samples=10000",
+    "core=1",
+    "ad_hex=53332D4E30310100",
+    "key_demo=000102030405060708090A0B0C0D0E0F",
+    "nonce=counter64_le",
+    "bench_trials=31 bench_ops=1000 bench_warmup=100",
+    "uart_baud=115200",
+    "mode=UART link_mqtt_compiled=0",
+    "chan_ack_timeout_ms uart=2000 mqtt=5000",
+    "i2c_sda=6 i2c_scl=7 i2c_hz=100000",
+    "status_led=1 pin=48 level=24",
+    "sensor_probe tries=1 err_0x76=0 err_0x77=-1 (0=ok 2/3=tidak menjawab 5=timeout 100=baca gagal)",
+    "sensor=BME280 addr=0x76 chip_id=0x60",
+    "algorithm=ASCON-AEAD128 key=16 nonce=16 tag=16"
+  ],
+  "algoritma_di_firmware": {
+    "ASCON-AEAD128": {
+      "key": 16,
+      "nonce": 16,
+      "tag": 16
+    }
+  },
+  "cipher_pc_referensi": {
+    "ASCON-AEAD128": {
+      "name": "ASCON-AEAD128",
+      "variant": "Ascon-AEAD128 (NIST SP 800-232; rate 128 bit, a=12, b=8)",
+      "key_bits": 128,
+      "nonce_bits": 128,
+      "tag_bits": 128
+    }
+  },
+  "selftest": [
+    "#SELFTEST ASCON-AEAD128 KAT_count1 PASS",
+    "#SELFTEST ASCON-AEAD128 KAT_count530 PASS",
+    "#SELFTEST ASCON-AEAD128 KAT_count1089 PASS",
+    "#SELFTEST_RESULT PASS ran=3 fail=0"
+  ],
+  "bench": {
+    "trials": "31",
+    "ops": "1000",
+    "warmup": "100",
+    "algorithms": "1",
+    "bme_src": "BME280",
+    "core": "1",
+    "ad_hex": "53332D4E30310100",
+    "c0_median_cycles": "1",
+    "c0_min_cycles": "1",
+    "cpu_mhz_measured": "240.00",
+    "": "",
+    "gagal_dekripsi": 0,
+    "baris": 93000
+  },
+  "pipeline_verifikasi_pc": {
+    "ok": 30,
+    "fail": 0
+  },
+  "pipeline_dihentikan_manual": false,
+  "validasi": {
+    "ASCON-AEAD128": {
+      "selftest_perangkat_lolos": true,
+      "kat_official_validated": true,
+      "kat_serial": {
+        "lolos": true,
+        "vektor": 1089,
+        "gagal": 0,
+        "berkas": "LWC_AEAD_KAT_128_128.txt",
+        "gagal_pertama": [],
+        "parsial": false
+      }
+    }
+  },
+  "catatan_pengguna": "papan_A_ASCON_sensor_sendiri_bersamaan",
+  "batasan": [
+    "Kode kripto: ASCON-AEAD128 = referensi ascon-c (asconaead128/ref, tanpa perubahan); TinyJAMBU-128 v2 = C portabel gaya referensi (tinyjambu128.c), lolos 1089 vektor KAT. Tidak dioptimasi untuk Xtensa; hasil berlaku untuk implementasi dan flag kompiler ini saja.",
+    "Waktu kripto = ESP.getCycleCount() dalam critical section per operasi (interupsi inti dimatikan selama satu operasi). Nilai CSV = siklus MENTAH; t = (dC - C0) / f dengan C0 = median pengukuran kosong (bench.c0_median_cycles).",
+    "Tahap sensor dan transmisi (UART, hex 2x ukuran byte) bukan waktu kripto; jangan dicampur.",
+    "Flash/RAM statis diambil dari laporan build PlatformIO per environment; stack/heap dari perintah MEM.",
+    "Konsumsi energi tidak diukur.",
+    "CHAN: RTT = dari mulai kirim sampai ACK terbaca, jam esp_timer ESP32; tidak termasuk enkripsi dan konversi hex. RTT mencakup transmisi, jeda broker (MQTT), dan waktu laptop membaca baris lalu membalas ACK (pengamatan: ACK dibalas sebelum dekripsi). Ukuran paket berbeda antar algoritma (nonce/tag), jadi selisih RTT sebagian berasal dari jumlah byte, bukan dari algoritma.",
+    "CHAN MQTT: QoS 1 pada publish ESP32 dan laptop; klien arduino-mqtt tidak melakukan retransmisi aplikasi: paket tanpa ACK dalam batas waktu dicatat status 1 (timeout). Kondisi WiFi (jarak, kanal, beban jaringan) tidak dikendalikan.",
+    "Pengukuran kripto murni (BENCH) dilakukan dengan WiFi mati (mode UART). Pada CHAN-MQTT waktu enkripsi tetap diukur dalam critical section, tetapi radio WiFi aktif; jangan dicampur dengan data BENCH.",
+    "Payload BENCH dan CHAN: data BME280 asli; 16/64/256 B = 1/4/16 rekaman 16 B berurutan dari 100 rekaman yang diambil sebelum pengujian (bme_records*.csv; SYNTH bila sensor tidak ada)."
+  ]
+}

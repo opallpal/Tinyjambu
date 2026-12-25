@@ -1,0 +1,4 @@
+algorithm,payload_type,diperiksa_di_pc,gagal_dekripsi_atau_beda_plaintext
+TinyJAMBU-128,BME16,31000,0
+TinyJAMBU-128,BME256,31000,0
+TinyJAMBU-128,BME64,31000,0

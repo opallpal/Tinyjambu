@@ -44,13 +44,13 @@
 #endif
 
 /* ---- Benchmark kripto murni (perintah BENCH) - Tabel 2.4 ----
- * Payload: sintetis 16/64/256 B, byte ke-i = (7i + 13) mod 256, dan BME280 16 B
+ * Payload: data BME280 asli 16/64/256 B = 1/4/16 rekaman 16 B berurutan
  * (100 hasil baca direkam dulu, lalu dipakai bergiliran dengan urutan yang sama untuk kedua algoritma). */
 #define BENCH_TRIALS 31            /* jumlah percobaan (putaran) */
 #define BENCH_OPS 1000             /* operasi enkripsi+dekripsi per percobaan per kombinasi */
 #define BENCH_WARMUP 100           /* operasi pemanasan per kombinasi, tidak dicatat */
-#define BENCH_SYN_SIZES { 16, 64, 256 }
-#define BENCH_N_SYN 3
+#define BENCH_SYN_SIZES { 16, 64, 256 }   /* nama lama; kini ukuran payload BME */
+#define BENCH_N_SYN 3                     /* jumlah ukuran payload */
 #define BME_PAYLOAD_LEN 16
 #define BME_RECORDS 100
 #define C0_SAMPLES 10000           /* pengukuran kosong untuk overhead pengukuran C0 (median) */

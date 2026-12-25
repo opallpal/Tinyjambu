@@ -194,6 +194,9 @@ private:
     void publish_tx() {
         if (!txn_) return;
         const bool ok = ensure() && mqtt_->publish(up_topic_, tx_, (int)txn_, false, UP_QOS);   /* QoS 1 (default proposal); -DUP_QOS=0 hanya untuk diagnosis latensi */
+        #ifdef DIAG_KICK
+        if (ok && UP_QOS > 0) mqtt_->publish("lwc/kick", "", 0, false, 0);   /* diagnosis: paket kecil pembawa ACK TCP */
+#endif
         if (!ok) tx_drop++;
         txn_ = 0;
     }
