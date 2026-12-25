@@ -1,4 +1,0 @@
-#MEM heap_total=370532 heap_free=344356 heap_min_free=339044 heap_largest_block=303092
-#MEM loop_stack_free_min_bytes=5880
-#MEM sketch_size=310144 sketch_free=3342336 flash_size=16777216
-#MEM END
